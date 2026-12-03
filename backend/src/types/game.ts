@@ -1,3 +1,16 @@
+export interface PendingKillConfirmation {
+  killerId: string;
+  killerName: string;
+  timestamp: number;
+}
+
+export interface PendingQuestConfirmation {
+  questCompleterPlayerId: string;
+  questCompleterName: string;
+  questDescription: string;
+  timestamp: number;
+}
+
 export interface Player {
   id: string;
   name: string;
@@ -9,17 +22,10 @@ export interface Player {
   currentKillMission?: string; // Kill mission for target (only when alive and has target)
   isAlive: boolean;
   isHost?: boolean; // Track if this player is the game host
-  pendingKillConfirmation?: {
-    killerId: string;
-    killerName: string;
-    timestamp: number;
-  };
-  pendingQuestConfirmation?: {
-    questCompleterPlayerId: string;
-    questCompleterName: string;
-    questDescription: string;
-    timestamp: number;
-  };
+  connected?: boolean; // Track socket connection status
+  sessionCode: string; // Session this player belongs to
+  pendingKillConfirmation?: PendingKillConfirmation;
+  pendingQuestConfirmation?: PendingQuestConfirmation;
   lastSeen: number; // timestamp
 }
 
@@ -28,10 +34,36 @@ export interface GameState {
   targetChain: string[]; // circular array of player IDs
   availableQuests: string[];
   gameStarted: boolean;
+  gameOver: boolean;
+  winnerId?: string;
   gameId: string;
   createdAt: number;
   hostId?: string; // Track the host player ID
   sessionCode: string; // Short code for joining this specific game session
+}
+
+export interface PublicPlayer {
+  id: string;
+  name: string;
+  avatar: string;
+  isHost?: boolean;
+  isAlive: boolean;
+  connected?: boolean;
+  kills: number;
+  questsCompleted: number;
+}
+
+export interface PublicGameState {
+  gameId: string;
+  sessionCode: string;
+  gameStarted: boolean;
+  gameOver: boolean;
+  winnerId?: string;
+  winnerName?: string;
+  playerCount: number;
+  aliveCount: number;
+  hostId?: string;
+  players: PublicPlayer[];
 }
 
 export interface KillConfirmation {
@@ -40,25 +72,3 @@ export interface KillConfirmation {
   timestamp: number;
   confirmed: boolean;
 }
-
-export interface GameAction {
-  type: 'JOIN_GAME' | 'DECLARE_KILL' | 'CONFIRM_DEATH' | 'COMPLETE_QUEST' | 'LEAVE_GAME';
-  playerId: string;
-  payload?: any;
-}
-
-export interface SocketEvents {
-  // Client to Server
-  joinGame: (playerData: { name: string; avatar: string }) => void;
-  declareKill: (targetId: string) => void;
-  confirmDeath: (killerId: string) => void;
-  completeQuest: () => void;
-  getGameState: () => void;
-
-  // Server to Client
-  gameStateUpdate: (gameState: GameState) => void;
-  playerUpdate: (player: Player) => void;
-  killConfirmationRequest: (data: { killerId: string; killerName: string }) => void;
-  error: (message: string) => void;
-  targetAssigned: (target: Player) => void;
-} 

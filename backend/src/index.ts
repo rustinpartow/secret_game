@@ -2,18 +2,40 @@ import express from 'express';
 import { createServer } from 'http';
 import { Server as SocketIOServer, Socket } from 'socket.io';
 import cors from 'cors';
+import path from 'path';
+import fs from 'fs';
 import { GameSessionManager } from './services/GameSessionManager';
-import { SocketEvents } from './types/game';
+import { GameService } from './services/GameService';
 
 const app = express();
 const server = createServer(app);
 const sessionManager = new GameSessionManager();
 
-// CORS configuration
-const corsOptions = {
-  origin: process.env.NODE_ENV === 'production' 
-    ? ['https://your-frontend-domain.com'] 
-    : ['http://localhost:3000'],
+const DISCONNECT_GRACE_MS = Number(process.env.DISCONNECT_GRACE_MS || 30_000);
+
+// CORS configuration: allow localhost, configured origins, and Vercel/Railway previews
+const configuredOrigins = (process.env.CORS_ORIGIN || process.env.FRONTEND_URL || '')
+  .split(',')
+  .map(o => o.trim())
+  .filter(Boolean);
+
+const isAllowedOrigin = (origin?: string): boolean => {
+  if (!origin) return true; // non-browser clients / same-origin
+  if (configuredOrigins.includes('*') || configuredOrigins.includes(origin)) return true;
+  if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return true;
+  if (/^https:\/\/[a-z0-9-]+\.(vercel\.app|up\.railway\.app|pages\.dev)$/.test(origin)) return true;
+  return process.env.NODE_ENV !== 'production';
+};
+
+const corsOptions: cors.CorsOptions = {
+  origin: (origin, callback) => {
+    if (isAllowedOrigin(origin)) {
+      callback(null, true);
+    } else {
+      console.warn(`Blocked CORS origin: ${origin}`);
+      callback(new Error('Not allowed by CORS'));
+    }
+  },
   methods: ['GET', 'POST'],
   credentials: true
 };
@@ -26,58 +48,182 @@ const io = new SocketIOServer(server, {
   cors: corsOptions
 });
 
-// Player socket mapping - now includes session info
-const playerSockets = new Map<string, { socketId: string; sessionCode: string }>(); // playerId -> {socketId, sessionCode}
-const socketPlayers = new Map<string, { playerId: string; sessionCode: string }>(); // socketId -> {playerId, sessionCode}
+// Player socket mapping
+const playerSockets = new Map<string, { socketId: string; sessionCode: string }>();
+const socketPlayers = new Map<string, { playerId: string; sessionCode: string }>();
+const disconnectTimers = new Map<string, NodeJS.Timeout>();
+
+function clearDisconnectTimer(playerId: string): void {
+  const timer = disconnectTimers.get(playerId);
+  if (timer) {
+    clearTimeout(timer);
+    disconnectTimers.delete(playerId);
+  }
+}
+
+function syncPlayer(gameService: GameService, playerId: string): void {
+  const socketInfo = playerSockets.get(playerId);
+  const player = gameService.getPlayer(playerId);
+  if (!socketInfo || !player) return;
+
+  io.to(socketInfo.socketId).emit('playerUpdate', player);
+
+  if (player.isAlive && gameService.getGameState().gameStarted && !gameService.getGameState().gameOver) {
+    const target = gameService.getCurrentTarget(playerId) || null;
+    io.to(socketInfo.socketId).emit('targetAssigned', target);
+  } else {
+    io.to(socketInfo.socketId).emit('targetAssigned', null);
+  }
+}
+
+function broadcastSessionState(gameService: GameService): void {
+  io.to(gameService.sessionCode).emit('gameStateUpdate', gameService.getPublicGameState());
+}
+
+function removePlayerFromSession(playerId: string, sessionCode: string): void {
+  clearDisconnectTimer(playerId);
+  const gameService = sessionManager.getSession(sessionCode);
+  if (!gameService) return;
+
+  const { removed, affectedPlayerIds } = gameService.removePlayer(playerId);
+  playerSockets.delete(playerId);
+
+  if (removed) {
+    affectedPlayerIds.forEach(id => syncPlayer(gameService, id));
+    broadcastSessionState(gameService);
+  }
+}
 
 // Socket.IO event handlers
 io.on('connection', (socket: Socket) => {
   console.log(`Socket connected: ${socket.id}`);
 
-  // Join Game (now with session support)
+  // Join Game (new player)
   socket.on('joinGame', (playerData: { name: string; avatar: string; sessionCode?: string }) => {
     try {
+      if (!playerData?.name?.trim()) {
+        socket.emit('error', 'Please enter a name to join');
+        return;
+      }
+
+      // If this socket was already in a session, leave it first
+      const existing = socketPlayers.get(socket.id);
+      if (existing) {
+        socket.leave(existing.sessionCode);
+        socketPlayers.delete(socket.id);
+        removePlayerFromSession(existing.playerId, existing.sessionCode);
+      }
+
       const gameService = sessionManager.getOrCreateSession(playerData.sessionCode);
-      const player = gameService.addPlayer(playerData.name, playerData.avatar);
-      
-      // Map socket to player with session info
+      const { player, affectedPlayerIds } = gameService.addPlayer(playerData.name, playerData.avatar || '');
+
       playerSockets.set(player.id, { socketId: socket.id, sessionCode: gameService.sessionCode });
       socketPlayers.set(socket.id, { playerId: player.id, sessionCode: gameService.sessionCode });
-      
-      // Join socket room for this session
+
       socket.join(gameService.sessionCode);
-      
-      // Send player their info
-      socket.emit('playerUpdate', player);
-      
-      // Send current target if alive and game started
-      if (player.isAlive && gameService.getGameState().gameStarted) {
-        const target = gameService.getCurrentTarget(player.id);
-        if (target) {
-          socket.emit('targetAssigned', target);
-        }
-      }
-      
-      // Broadcast updated game state to all players in this session
-      io.to(gameService.sessionCode).emit('gameStateUpdate', gameService.getPublicGameState());
-      
-      console.log(`${player.name} joined session ${gameService.sessionCode}`);
-    } catch (error) {
-      socket.emit('error', 'Failed to join game');
+
+      // Sync joining player and any hunter affected by a late-join splice
+      affectedPlayerIds.forEach(id => syncPlayer(gameService, id));
+      broadcastSessionState(gameService);
+    } catch (error: any) {
+      socket.emit('error', error?.message || 'Failed to join game');
       console.error('Join game error:', error);
     }
+  });
+
+  // Rejoin Game (after page reload or brief mobile disconnect)
+  socket.on('rejoinGame', (data: { playerId: string; sessionCode: string }) => {
+    try {
+      if (!data?.playerId || !data?.sessionCode) {
+        socket.emit('rejoinFailed', 'Invalid session credentials');
+        return;
+      }
+
+      const gameService = sessionManager.getSession(data.sessionCode);
+      const player = gameService?.getPlayer(data.playerId);
+
+      if (!gameService || !player) {
+        socket.emit('rejoinFailed', 'Session or player no longer exists');
+        return;
+      }
+
+      clearDisconnectTimer(player.id);
+
+      // Detach any stale socket previously mapped to this player
+      const prev = playerSockets.get(player.id);
+      if (prev && prev.socketId !== socket.id) {
+        socketPlayers.delete(prev.socketId);
+      }
+
+      gameService.setPlayerConnected(player.id, true);
+      playerSockets.set(player.id, { socketId: socket.id, sessionCode: gameService.sessionCode });
+      socketPlayers.set(socket.id, { playerId: player.id, sessionCode: gameService.sessionCode });
+      socket.join(gameService.sessionCode);
+
+      syncPlayer(gameService, player.id);
+      broadcastSessionState(gameService);
+      console.log(`Player ${player.name} rejoined session ${gameService.sessionCode}`);
+    } catch (error) {
+      socket.emit('rejoinFailed', 'Failed to rejoin session');
+      console.error('Rejoin game error:', error);
+    }
+  });
+
+  // Explicit Leave Game
+  socket.on('leaveGame', () => {
+    const playerInfo = socketPlayers.get(socket.id);
+    if (!playerInfo) return;
+
+    socket.leave(playerInfo.sessionCode);
+    socketPlayers.delete(socket.id);
+    removePlayerFromSession(playerInfo.playerId, playerInfo.sessionCode);
   });
 
   // Declare Kill
   socket.on('declareKill', (targetId: string) => {
     const playerInfo = socketPlayers.get(socket.id);
-    console.log('⚔️ DECLARE KILL RECEIVED');
-    console.log('⚔️ Socket ID:', socket.id);
-    console.log('⚔️ Target ID:', targetId);
-    console.log('⚔️ Player info from socket:', playerInfo);
-    
     if (!playerInfo) {
-      console.log('❌ Player not found in socketPlayers map');
+      socket.emit('error', 'Player not found — please rejoin the game');
+      return;
+    }
+
+    try {
+      const gameService = sessionManager.getSession(playerInfo.sessionCode);
+      if (!gameService) {
+        socket.emit('error', 'Game session not found');
+        return;
+      }
+
+      const result = gameService.declareKill(playerInfo.playerId, targetId);
+      if (!result.success) {
+        socket.emit('error', result.message);
+        return;
+      }
+
+      const killer = gameService.getPlayer(playerInfo.playerId);
+      const victim = gameService.getPlayer(targetId);
+
+      socket.emit('info', result.message);
+      syncPlayer(gameService, playerInfo.playerId);
+
+      const victimInfo = playerSockets.get(targetId);
+      if (victimInfo && victimInfo.sessionCode === playerInfo.sessionCode && victim && killer) {
+        io.to(victimInfo.socketId).emit('killConfirmationRequest', {
+          killerId: killer.id,
+          killerName: killer.name
+        });
+        syncPlayer(gameService, targetId);
+      }
+    } catch (error) {
+      socket.emit('error', 'Failed to declare kill');
+      console.error('Declare kill error:', error);
+    }
+  });
+
+  // Deny Kill Claim (Victim rejects false/mistaken claim)
+  socket.on('denyKill', (killerId?: string) => {
+    const playerInfo = socketPlayers.get(socket.id);
+    if (!playerInfo) {
       socket.emit('error', 'Player not found');
       return;
     }
@@ -85,70 +231,33 @@ io.on('connection', (socket: Socket) => {
     try {
       const gameService = sessionManager.getSession(playerInfo.sessionCode);
       if (!gameService) {
-        console.log('❌ Game session not found:', playerInfo.sessionCode);
         socket.emit('error', 'Game session not found');
         return;
       }
 
-      console.log('⚔️ Calling gameService.declareKill...');
-      const result = gameService.declareKill(playerInfo.playerId, targetId);
-      console.log('⚔️ Kill declaration result:', result);
-      
-      if (result.success) {
-        console.log('✅ Kill declaration successful');
-        // Notify the killer
-        socket.emit('playerUpdate', gameService.getPlayer(playerInfo.playerId));
-        
-        // Notify the victim about pending kill confirmation
-        const victimInfo = playerSockets.get(targetId);
-        console.log('🎯 Looking for victim socket info:', victimInfo);
-        console.log('🎯 All playerSockets map:', Array.from(playerSockets.entries()));
-        console.log('🎯 Target ID we are looking for:', targetId);
-        
-        if (victimInfo && victimInfo.sessionCode === playerInfo.sessionCode) {
-          const victimPlayer = gameService.getPlayer(targetId);
-          console.log('🎯 Victim player data before sending:', victimPlayer);
-          console.log(`🔥 Sending playerUpdate to victim ${victimPlayer?.name} with pendingKillConfirmation`);
-          
-          // Find the actual socket object and emit directly
-          const victimSocket = io.sockets.sockets.get(victimInfo.socketId);
-          if (victimSocket) {
-            console.log('🎯 Found victim socket, sending playerUpdate directly');
-            victimSocket.emit('playerUpdate', victimPlayer);
-            console.log('✅ playerUpdate sent directly to victim socket');
-          } else {
-            console.log('❌ Victim socket not found in io.sockets.sockets');
-            // Fallback to room-based emission
-            io.to(victimInfo.socketId).emit('playerUpdate', victimPlayer);
-          }
-        } else {
-          console.log('❌ Victim socket info not found or session mismatch');
-          console.log('❌ victimInfo:', victimInfo);
-          console.log('❌ playerInfo.sessionCode:', playerInfo.sessionCode);
-          console.log('❌ victimInfo.sessionCode:', victimInfo?.sessionCode);
-        }
-        
-        // COPY THE WORKING PATTERN FROM STARTGAME - Send to ALL players
-        console.log('🔥 Broadcasting playerUpdate to ALL players in session (like startGame does)');
-        Object.values(gameService.getGameState().players).forEach(player => {
-          const playerSocketInfo = playerSockets.get(player.id);
-          if (playerSocketInfo) {
-            console.log(`🔥 Sending playerUpdate to ${player.name} (${playerSocketInfo.socketId})`);
-            io.to(playerSocketInfo.socketId).emit('playerUpdate', player);
-          }
-        });
-      } else {
-        console.log('❌ Kill declaration failed:', result.message);
+      const result = gameService.denyKill(playerInfo.playerId, killerId);
+      if (!result.success) {
         socket.emit('error', result.message);
+        return;
+      }
+
+      syncPlayer(gameService, playerInfo.playerId);
+      socket.emit('info', 'Elimination claim dismissed');
+
+      if (result.killerId) {
+        const killerInfo = playerSockets.get(result.killerId);
+        const victim = gameService.getPlayer(playerInfo.playerId);
+        if (killerInfo && killerInfo.sessionCode === playerInfo.sessionCode) {
+          io.to(killerInfo.socketId).emit('info', `${victim?.name || 'Your target'} denied the elimination claim`);
+        }
       }
     } catch (error) {
-      console.log('💥 Exception in declareKill:', error);
-      socket.emit('error', 'Failed to declare kill');
-      console.error('Declare kill error:', error);
+      socket.emit('error', 'Failed to deny elimination claim');
+      console.error('Deny kill error:', error);
     }
   });
 
-  // Confirm Death
+  // Confirm Death (with killerId or self-elimination with null/undefined)
   socket.on('confirmDeath', (killerId: string | null) => {
     const playerInfo = socketPlayers.get(socket.id);
     if (!playerInfo) {
@@ -164,29 +273,27 @@ io.on('connection', (socket: Socket) => {
       }
 
       const result = gameService.confirmDeath(playerInfo.playerId, killerId || undefined);
-      
-      if (result.success) {
-        // Update both killer and victim
-        socket.emit('playerUpdate', gameService.getPlayer(playerInfo.playerId));
-        
-        if (killerId) {
-          // Regular kill confirmation with killer
-          const killerInfo = playerSockets.get(killerId);
-          if (killerInfo && killerInfo.sessionCode === playerInfo.sessionCode) {
-            io.to(killerInfo.socketId).emit('playerUpdate', gameService.getPlayer(killerId));
-            
-            // Send new target to killer if they have one
-            if (result.newTarget) {
-              io.to(killerInfo.socketId).emit('targetAssigned', result.newTarget);
-            }
-          }
-        }
-        
-        // Broadcast updated game state to session
-        io.to(playerInfo.sessionCode).emit('gameStateUpdate', gameService.getPublicGameState());
-      } else {
+      if (!result.success) {
         socket.emit('error', result.message);
+        return;
       }
+
+      // Sync victim, hunter (with their inherited target & new kill mission), and any other affected players
+      result.affectedPlayerIds.forEach(id => syncPlayer(gameService, id));
+
+      if (result.hunterId && killerId) {
+        const hunterInfo = playerSockets.get(result.hunterId);
+        if (hunterInfo) {
+          io.to(hunterInfo.socketId).emit(
+            'info',
+            result.gameOver
+              ? '🏆 You are the last survivor! You win!'
+              : `Kill confirmed! New target assigned: ${result.newTarget?.name || 'None'}`
+          );
+        }
+      }
+
+      broadcastSessionState(gameService);
     } catch (error) {
       socket.emit('error', 'Failed to confirm death');
       console.error('Confirm death error:', error);
@@ -209,26 +316,23 @@ io.on('connection', (socket: Socket) => {
       }
 
       const result = gameService.requestQuestConfirmation(playerInfo.playerId, witnessId);
-      
-      if (result.success) {
-        // Notify the witness about pending quest confirmation
-        const witnessInfo = playerSockets.get(witnessId);
-        if (witnessInfo && witnessInfo.sessionCode === playerInfo.sessionCode) {
-          const questCompleter = gameService.getPlayer(playerInfo.playerId);
-          if (questCompleter) {
-            io.to(witnessInfo.socketId).emit('questConfirmationRequest', {
-              questCompleterPlayerId: playerInfo.playerId,
-              questCompleterName: questCompleter.name,
-              questDescription: questCompleter.currentQuest
-            });
-            io.to(witnessInfo.socketId).emit('playerUpdate', gameService.getPlayer(witnessId));
-          }
-        }
-        
-        socket.emit('info', result.message);
-      } else {
+      if (!result.success) {
         socket.emit('error', result.message);
+        return;
       }
+
+      const witnessInfo = playerSockets.get(witnessId);
+      const questCompleter = gameService.getPlayer(playerInfo.playerId);
+      if (witnessInfo && witnessInfo.sessionCode === playerInfo.sessionCode && questCompleter) {
+        io.to(witnessInfo.socketId).emit('questConfirmationRequest', {
+          questCompleterPlayerId: playerInfo.playerId,
+          questCompleterName: questCompleter.name,
+          questDescription: questCompleter.currentQuest
+        });
+        syncPlayer(gameService, witnessId);
+      }
+
+      socket.emit('info', result.message);
     } catch (error) {
       socket.emit('error', 'Failed to request quest confirmation');
       console.error('Request quest confirmation error:', error);
@@ -251,18 +355,20 @@ io.on('connection', (socket: Socket) => {
       }
 
       const result = gameService.confirmQuestCompletion(playerInfo.playerId, questCompleterPlayerId);
-      
-      if (result.success) {
-        // Update both witness and quest completer
-        socket.emit('playerUpdate', gameService.getPlayer(playerInfo.playerId));
-        
-        const questCompleterInfo = playerSockets.get(questCompleterPlayerId);
-        if (questCompleterInfo && questCompleterInfo.sessionCode === playerInfo.sessionCode) {
-          io.to(questCompleterInfo.socketId).emit('playerUpdate', gameService.getPlayer(questCompleterPlayerId));
-        }
-      } else {
+      if (!result.success) {
         socket.emit('error', result.message);
+        return;
       }
+
+      syncPlayer(gameService, playerInfo.playerId);
+      syncPlayer(gameService, questCompleterPlayerId);
+
+      const completerInfo = playerSockets.get(questCompleterPlayerId);
+      if (completerInfo) {
+        io.to(completerInfo.socketId).emit('info', 'Quest confirmed! Here is your next quest.');
+      }
+
+      broadcastSessionState(gameService);
     } catch (error) {
       socket.emit('error', 'Failed to confirm quest');
       console.error('Confirm quest error:', error);
@@ -285,17 +391,16 @@ io.on('connection', (socket: Socket) => {
       }
 
       const result = gameService.denyQuestCompletion(playerInfo.playerId, questCompleterPlayerId);
-      
-      if (result.success) {
-        // Update witness
-        socket.emit('playerUpdate', gameService.getPlayer(playerInfo.playerId));
-        
-        const questCompleterInfo = playerSockets.get(questCompleterPlayerId);
-        if (questCompleterInfo && questCompleterInfo.sessionCode === playerInfo.sessionCode) {
-          io.to(questCompleterInfo.socketId).emit('info', 'Witness denied your quest completion');
-        }
-      } else {
+      if (!result.success) {
         socket.emit('error', result.message);
+        return;
+      }
+
+      syncPlayer(gameService, playerInfo.playerId);
+
+      const questCompleterInfo = playerSockets.get(questCompleterPlayerId);
+      if (questCompleterInfo && questCompleterInfo.sessionCode === playerInfo.sessionCode) {
+        io.to(questCompleterInfo.socketId).emit('info', 'Witness denied your quest completion');
       }
     } catch (error) {
       socket.emit('error', 'Failed to deny quest');
@@ -324,30 +429,43 @@ io.on('connection', (socket: Socket) => {
       }
 
       gameService.startGame();
-      
-      // Notify all players in this session that the game has started
-      io.to(playerInfo.sessionCode).emit('gameStateUpdate', gameService.getPublicGameState());
-      
-      // Send updated player info and targets to all players in session
-      Object.values(gameService.getGameState().players).forEach(player => {
-        const playerInfo = playerSockets.get(player.id);
-        if (playerInfo) {
-          io.to(playerInfo.socketId).emit('playerUpdate', player);
-          
-          // Send target assignment if player is alive
-          if (player.isAlive) {
-            const target = gameService.getCurrentTarget(player.id);
-            if (target) {
-              io.to(playerInfo.socketId).emit('targetAssigned', target);
-            }
-          }
-        }
-      });
-      
-      console.log(`Game started in session ${playerInfo.sessionCode} by host!`);
+      broadcastSessionState(gameService);
+
+      Object.keys(gameService.getGameState().players).forEach(id => syncPlayer(gameService, id));
+      console.log(`Game started in session ${playerInfo.sessionCode}`);
     } catch (error) {
       socket.emit('error', 'Failed to start game');
       console.error('Start game error:', error);
+    }
+  });
+
+  // Reset Game back to Lobby (Host only, for Play Again)
+  socket.on('resetGame', () => {
+    const playerInfo = socketPlayers.get(socket.id);
+    if (!playerInfo) {
+      socket.emit('error', 'Player not found');
+      return;
+    }
+
+    try {
+      const gameService = sessionManager.getSession(playerInfo.sessionCode);
+      if (!gameService) {
+        socket.emit('error', 'Game session not found');
+        return;
+      }
+
+      const result = gameService.resetGameForNewRound(playerInfo.playerId);
+      if (!result.success) {
+        socket.emit('error', result.message);
+        return;
+      }
+
+      broadcastSessionState(gameService);
+      Object.keys(gameService.getGameState().players).forEach(id => syncPlayer(gameService, id));
+      io.to(playerInfo.sessionCode).emit('info', result.message);
+    } catch (error) {
+      socket.emit('error', 'Failed to reset game');
+      console.error('Reset game error:', error);
     }
   });
 
@@ -362,13 +480,13 @@ io.on('connection', (socket: Socket) => {
     const gameService = sessionManager.getSession(playerInfo.sessionCode);
     if (gameService) {
       socket.emit('gameStateUpdate', gameService.getPublicGameState());
+      syncPlayer(gameService, playerInfo.playerId);
     }
   });
 
   // Get All Active Sessions
   socket.on('getActiveSessions', () => {
-    const activeSessions = sessionManager.getAllSessions();
-    socket.emit('activeSessions', activeSessions);
+    socket.emit('activeSessions', sessionManager.getAllSessions());
   });
 
   // Keep player connection alive
@@ -382,31 +500,41 @@ io.on('connection', (socket: Socket) => {
     }
   });
 
-  // Handle disconnection
+  // Handle disconnection with grace period so refreshes / phone sleep don't drop players
   socket.on('disconnect', () => {
     const playerInfo = socketPlayers.get(socket.id);
+    socketPlayers.delete(socket.id);
+
     if (playerInfo) {
-      console.log(`Player ${playerInfo.playerId} disconnected from session ${playerInfo.sessionCode}`);
-      
-      const gameService = sessionManager.getSession(playerInfo.sessionCode);
-      if (gameService) {
-        // Remove player from game state
-        gameService.removePlayer(playerInfo.playerId);
-        
-        // Broadcast updated game state to remaining players in session
-        io.to(playerInfo.sessionCode).emit('gameStateUpdate', gameService.getPublicGameState());
+      const { playerId, sessionCode } = playerInfo;
+      const currentMapping = playerSockets.get(playerId);
+
+      // Only start grace timer if this socket is still the active socket for the player
+      if (currentMapping && currentMapping.socketId === socket.id) {
+        const gameService = sessionManager.getSession(sessionCode);
+        if (gameService) {
+          gameService.setPlayerConnected(playerId, false);
+          broadcastSessionState(gameService);
+        }
+
+        clearDisconnectTimer(playerId);
+        const timer = setTimeout(() => {
+          const latest = playerSockets.get(playerId);
+          if (!latest || latest.socketId === socket.id) {
+            console.log(`Grace period expired for player ${playerId} in session ${sessionCode}; removing.`);
+            removePlayerFromSession(playerId, sessionCode);
+          }
+        }, DISCONNECT_GRACE_MS);
+
+        disconnectTimers.set(playerId, timer);
       }
-      
-      // Clean up mappings
-      playerSockets.delete(playerInfo.playerId);
-      socketPlayers.delete(socket.id);
     }
     console.log(`Socket disconnected: ${socket.id}`);
   });
 });
 
-// REST API endpoints for debugging/admin
-app.get('/api/status', (req, res) => {
+// REST API endpoints
+app.get('/api/status', (_req, res) => {
   const sessions = sessionManager.getAllSessions();
   res.json({
     status: 'running',
@@ -415,12 +543,21 @@ app.get('/api/status', (req, res) => {
   });
 });
 
-app.get('/api/sessions', (req, res) => {
+app.get('/api/sessions', (_req, res) => {
   res.json(sessionManager.getAllSessions());
 });
 
-// TODO: Add session-specific endpoints later
-// Having TypeScript issues with parameterized routes
+// Serve built frontend static files when present (single-service deploy support)
+const frontendBuildDir = path.resolve(__dirname, '../../frontend/build');
+if (fs.existsSync(frontendBuildDir)) {
+  app.use(express.static(frontendBuildDir));
+  app.get('*', (req, res, next) => {
+    if (req.path.startsWith('/api/') || req.path.startsWith('/socket.io/')) {
+      return next();
+    }
+    res.sendFile(path.join(frontendBuildDir, 'index.html'));
+  });
+}
 
 // Cleanup inactive sessions every 5 minutes
 setInterval(() => {
@@ -431,7 +568,7 @@ setInterval(() => {
 }, 5 * 60 * 1000);
 
 // Error handling
-app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   console.error('Express error:', err);
   res.status(500).json({ error: 'Internal server error' });
 });
@@ -439,5 +576,4 @@ app.use((err: any, req: express.Request, res: express.Response, next: express.Ne
 const PORT = process.env.PORT || 3001;
 server.listen(PORT, () => {
   console.log(`🎯 Secret Game server running on port ${PORT}`);
-  console.log(`🌐 Frontend should connect to: http://localhost:${PORT}`);
-}); 
+});

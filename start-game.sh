@@ -31,7 +31,7 @@ echo "🎨 Starting Frontend server..."
 (
   cd "$SCRIPT_DIR/frontend" || exit 1
   if [ ! -d node_modules ]; then
-    npm install
+    npm install --legacy-peer-deps
   fi
   npm start
 ) > "$SCRIPT_DIR/frontend.log" 2>&1 &

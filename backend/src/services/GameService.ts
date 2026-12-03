@@ -1,5 +1,5 @@
 import { v4 as uuidv4 } from 'uuid';
-import { Player, GameState, KillConfirmation } from '../types/game';
+import { Player, GameState, KillConfirmation, PublicGameState } from '../types/game';
 
 const ENVIRONMENTAL_QUESTS = [
   // Social Connection Quests
@@ -244,8 +244,21 @@ const KILL_MISSIONS = [
 
 // Generate a short 4-character session code
 function generateSessionCode(): string {
-  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   return Array.from({ length: 4 }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
+}
+
+function shuffle<T>(items: T[]): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+export interface TargetChangeResult {
+  affectedPlayerIds: string[];
 }
 
 export class GameService {
@@ -254,12 +267,14 @@ export class GameService {
   public sessionCode: string;
 
   constructor(sessionCode?: string) {
-    this.sessionCode = sessionCode || generateSessionCode();
+    this.sessionCode = (sessionCode || generateSessionCode()).toUpperCase();
     this.gameState = {
       players: {},
       targetChain: [],
       availableQuests: ENVIRONMENTAL_QUESTS,
       gameStarted: false,
+      gameOver: false,
+      winnerId: undefined,
       gameId: `rustin-game-${this.sessionCode}`,
       createdAt: Date.now(),
       hostId: undefined,
@@ -268,70 +283,153 @@ export class GameService {
   }
 
   // Player Management
-  addPlayer(name: string, avatar: string): Player {
+  addPlayer(name: string, avatar: string): { player: Player; affectedPlayerIds: string[] } {
+    const trimmedName = name.trim();
+    if (!trimmedName) {
+      throw new Error('Name cannot be empty');
+    }
+
     const playerId = uuidv4();
-    const isFirstPlayer = Object.keys(this.gameState.players).length === 0;
-    
+    const existingPlayers = Object.values(this.gameState.players);
+    const isFirstPlayer = existingPlayers.length === 0;
+
     const player: Player = {
       id: playerId,
-      name: name.trim(),
+      name: trimmedName.slice(0, 24),
       avatar,
       kills: 0,
       questsCompleted: 0,
       isAlive: true,
-      currentQuest: undefined, // Environmental quests only assigned when dead
-      currentKillMission: undefined, // Kill missions assigned when target is assigned
+      connected: true,
+      sessionCode: this.sessionCode,
+      currentQuest: undefined,
+      currentKillMission: undefined,
       lastSeen: Date.now(),
       isHost: isFirstPlayer
     };
 
     this.gameState.players[playerId] = player;
-    
-    // Set first player as host
+
     if (isFirstPlayer) {
       this.gameState.hostId = playerId;
     }
-    
-    // Only rebuild target chain if game has started
-    if (this.gameState.gameStarted) {
-      this.rebuildTargetChain();
+
+    const affectedPlayerIds: string[] = [playerId];
+
+    // If game is already active (and not over), splice the late joiner into the circular chain
+    // without disrupting other players' existing targets/missions.
+    if (this.gameState.gameStarted && !this.gameState.gameOver) {
+      const aliveChain = this.gameState.targetChain.filter(id => this.gameState.players[id]?.isAlive);
+      if (aliveChain.length === 0) {
+        this.gameState.targetChain = [playerId];
+      } else if (aliveChain.length === 1) {
+        const onlyId = aliveChain[0];
+        const onlyPlayer = this.gameState.players[onlyId];
+        this.gameState.targetChain = [onlyId, playerId];
+        onlyPlayer.currentTarget = playerId;
+        onlyPlayer.currentKillMission = this.getRandomKillMission();
+        player.currentTarget = onlyId;
+        player.currentKillMission = this.getRandomKillMission();
+        affectedPlayerIds.push(onlyId);
+      } else {
+        // Splice between last player in chain and first player in chain
+        const hunterId = aliveChain[aliveChain.length - 1];
+        const nextTargetId = aliveChain[0];
+        const hunter = this.gameState.players[hunterId];
+        hunter.currentTarget = playerId;
+        hunter.currentKillMission = this.getRandomKillMission();
+        player.currentTarget = nextTargetId;
+        player.currentKillMission = this.getRandomKillMission();
+        this.gameState.targetChain = [...aliveChain, playerId];
+        affectedPlayerIds.push(hunterId);
+      }
     }
-    
-    console.log(`Player ${name} (${playerId}) joined the game${isFirstPlayer ? ' as host' : ''}`);
+
+    console.log(`Player ${player.name} (${playerId}) joined session ${this.sessionCode}${isFirstPlayer ? ' as host' : ''}`);
+    return { player, affectedPlayerIds };
+  }
+
+  setPlayerConnected(playerId: string, connected: boolean): Player | undefined {
+    const player = this.gameState.players[playerId];
+    if (!player) return undefined;
+    player.connected = connected;
+    player.lastSeen = Date.now();
     return player;
   }
 
-  removePlayer(playerId: string): boolean {
-    if (!this.gameState.players[playerId]) return false;
-    
+  removePlayer(playerId: string): { removed: boolean; affectedPlayerIds: string[] } {
+    const player = this.gameState.players[playerId];
+    if (!player) return { removed: false, affectedPlayerIds: [] };
+
+    const affectedPlayerIds: string[] = [];
+    const wasHost = this.gameState.hostId === playerId;
+    const oldTargetId = player.currentTarget;
+
+    // Clear any pending confirmations referencing this player
+    for (const other of Object.values(this.gameState.players)) {
+      if (other.id === playerId) continue;
+      if (other.pendingKillConfirmation?.killerId === playerId) {
+        other.pendingKillConfirmation = undefined;
+        affectedPlayerIds.push(other.id);
+      }
+      if (other.pendingQuestConfirmation?.questCompleterPlayerId === playerId) {
+        other.pendingQuestConfirmation = undefined;
+        affectedPlayerIds.push(other.id);
+      }
+    }
+
+    // Remove kill confirmation entries involving this player
+    for (const [key, conf] of this.killConfirmations.entries()) {
+      if (conf.killerId === playerId || conf.victimId === playerId) {
+        this.killConfirmations.delete(key);
+      }
+    }
+
     delete this.gameState.players[playerId];
-    
-    // If removing the host, reset the game
-    if (this.gameState.hostId === playerId) {
+
+    const remainingPlayers = Object.values(this.gameState.players);
+
+    if (remainingPlayers.length === 0) {
       this.resetToLobby();
+      console.log(`Player ${player.name} (${playerId}) left; session ${this.sessionCode} is now empty`);
+      return { removed: true, affectedPlayerIds };
     }
-    
-    // If no players left, reset the game
-    if (Object.keys(this.gameState.players).length === 0) {
-      this.resetToLobby();
-    } else {
-      // Reassign host if current host left but players remain
-      if (this.gameState.hostId === playerId) {
-        const remainingPlayers = Object.values(this.gameState.players);
-        if (remainingPlayers.length > 0) {
-          this.gameState.hostId = remainingPlayers[0].id;
-          remainingPlayers[0].isHost = true;
+
+    // Transfer host if the host left (prefer connected players)
+    if (wasHost) {
+      const nextHost = remainingPlayers.find(p => p.connected !== false) || remainingPlayers[0];
+      this.gameState.hostId = nextHost.id;
+      nextHost.isHost = true;
+      affectedPlayerIds.push(nextHost.id);
+      console.log(`Host transferred to ${nextHost.name} in session ${this.sessionCode}`);
+    }
+
+    // Splice player out of target chain if game is active
+    if (this.gameState.gameStarted && !this.gameState.gameOver) {
+      this.gameState.targetChain = this.gameState.targetChain.filter(id => id !== playerId);
+
+      // Find whoever was hunting the departed player
+      const hunter = remainingPlayers.find(p => p.isAlive && p.currentTarget === playerId);
+      const alivePlayers = remainingPlayers.filter(p => p.isAlive);
+
+      if (alivePlayers.length <= 1) {
+        this.finishGame(alivePlayers[0]);
+        if (alivePlayers[0]) {
+          affectedPlayerIds.push(alivePlayers[0].id);
         }
-      }
-      
-      // Only rebuild target chain if game has started
-      if (this.gameState.gameStarted) {
+      } else if (hunter && oldTargetId && oldTargetId !== hunter.id && this.gameState.players[oldTargetId]?.isAlive) {
+        hunter.currentTarget = oldTargetId;
+        hunter.currentKillMission = this.getRandomKillMission();
+        affectedPlayerIds.push(hunter.id);
+      } else if (hunter) {
+        // Fallback: rebuild chain safely if chain became inconsistent
         this.rebuildTargetChain();
+        alivePlayers.forEach(p => affectedPlayerIds.push(p.id));
       }
     }
-    
-    console.log(`Player ${playerId} left the game`);
-    return true;
+
+    console.log(`Player ${player.name} (${playerId}) left session ${this.sessionCode}`);
+    return { removed: true, affectedPlayerIds: Array.from(new Set(affectedPlayerIds)) };
   }
 
   getPlayer(playerId: string): Player | undefined {
@@ -344,77 +442,80 @@ export class GameService {
     }
   }
 
-  // Target Management (Circular)
+  // Target Management (Circular, randomized)
   private rebuildTargetChain(): void {
-    const alivePlayers = Object.values(this.gameState.players).filter(p => p.isAlive);
+    const alivePlayers = shuffle(Object.values(this.gameState.players).filter(p => p.isAlive));
     this.gameState.targetChain = alivePlayers.map(p => p.id);
-    
-    // Assign targets and kill missions in circular fashion
+
     alivePlayers.forEach((player, index) => {
       if (alivePlayers.length > 1) {
         const nextIndex = (index + 1) % alivePlayers.length;
         player.currentTarget = alivePlayers[nextIndex].id;
-        player.currentKillMission = this.getRandomKillMission(); // Assign kill mission for the target
+        player.currentKillMission = this.getRandomKillMission();
       } else {
-        player.currentTarget = undefined; // Only one player left
-        player.currentKillMission = undefined; // No kill mission if no target
+        player.currentTarget = undefined;
+        player.currentKillMission = undefined;
       }
     });
 
-    console.log(`Target chain rebuilt: ${this.gameState.targetChain.join(' -> ')}`);
+    console.log(`Target chain built for ${this.sessionCode}: ${this.gameState.targetChain.map(id => this.gameState.players[id]?.name).join(' -> ')}`);
+  }
+
+  private finishGame(winner?: Player): void {
+    this.gameState.gameOver = true;
+    this.gameState.winnerId = winner?.id;
+    if (winner) {
+      winner.currentTarget = undefined;
+      winner.currentKillMission = undefined;
+      winner.pendingKillConfirmation = undefined;
+      console.log(`🏆 Game over in ${this.sessionCode}! Winner: ${winner.name}`);
+    } else {
+      console.log(`Game over in ${this.sessionCode} with no survivors.`);
+    }
   }
 
   getCurrentTarget(playerId: string): Player | undefined {
     const player = this.gameState.players[playerId];
     if (!player || !player.isAlive || !player.currentTarget) return undefined;
-    
+
     return this.gameState.players[player.currentTarget];
   }
 
   // Kill System
   declareKill(killerId: string, victimId: string): { success: boolean; message: string } {
-    console.log('🎯 GameService.declareKill called');
-    console.log('🎯 Killer ID:', killerId);
-    console.log('🎯 Victim ID:', victimId);
-    
     const killer = this.gameState.players[killerId];
     const victim = this.gameState.players[victimId];
 
-    console.log('🎯 Killer found:', !!killer, killer?.name);
-    console.log('🎯 Victim found:', !!victim, victim?.name);
+    if (!this.gameState.gameStarted || this.gameState.gameOver) {
+      return { success: false, message: 'Game is not currently active' };
+    }
 
     if (!killer || !victim) {
-      console.log('❌ Player not found');
       return { success: false, message: 'Player not found' };
     }
 
     if (!killer.isAlive) {
-      console.log('❌ Killer is dead');
-      return { success: false, message: 'Dead players cannot kill' };
+      return { success: false, message: 'Dead players cannot declare kills' };
     }
 
     if (!victim.isAlive) {
-      console.log('❌ Victim is already dead');
-      return { success: false, message: 'Target is already dead' };
+      return { success: false, message: 'Target is already eliminated' };
     }
 
     if (killer.currentTarget !== victimId) {
-      console.log('❌ Wrong target. Expected:', killer.currentTarget, 'Got:', victimId);
-      return { success: false, message: 'You can only kill your assigned target' };
+      return { success: false, message: 'You can only eliminate your assigned target' };
     }
 
-    console.log('✅ All checks passed. Setting pendingKillConfirmation...');
-    
-    // Set up pending kill confirmation
+    if (victim.pendingKillConfirmation?.killerId === killerId) {
+      return { success: true, message: 'Kill already declared — waiting for target confirmation' };
+    }
+
     victim.pendingKillConfirmation = {
       killerId,
       killerName: killer.name,
       timestamp: Date.now()
     };
-    
-    console.log('🎯 pendingKillConfirmation set:', victim.pendingKillConfirmation);
 
-    // Store kill confirmation for tracking
     const confirmationId = `${killerId}-${victimId}`;
     this.killConfirmations.set(confirmationId, {
       killerId,
@@ -423,78 +524,136 @@ export class GameService {
       confirmed: false
     });
 
-    console.log(`✅ Kill declared: ${killer.name} -> ${victim.name}`);
-    return { success: true, message: 'Kill declared, waiting for victim confirmation' };
+    console.log(`Kill declared in ${this.sessionCode}: ${killer.name} -> ${victim.name}`);
+    return { success: true, message: 'Kill declared — waiting for target confirmation' };
   }
 
-  confirmDeath(victimId: string, killerId?: string): { success: boolean; message: string; newTarget?: Player } {
+  denyKill(victimId: string, killerId?: string): { success: boolean; message: string; killerId?: string } {
     const victim = this.gameState.players[victimId];
-
     if (!victim) {
       return { success: false, message: 'Player not found' };
     }
 
+    if (!victim.pendingKillConfirmation) {
+      return { success: false, message: 'No pending elimination claim to deny' };
+    }
+
+    const actualKillerId = killerId || victim.pendingKillConfirmation.killerId;
+    if (victim.pendingKillConfirmation.killerId !== actualKillerId) {
+      return { success: false, message: 'No pending elimination claim from this player' };
+    }
+
+    victim.pendingKillConfirmation = undefined;
+    this.killConfirmations.delete(`${actualKillerId}-${victimId}`);
+
+    console.log(`Kill denied in ${this.sessionCode}: ${victim.name} rejected claim from ${actualKillerId}`);
+    return { success: true, message: 'Elimination claim denied', killerId: actualKillerId };
+  }
+
+  confirmDeath(victimId: string, killerId?: string): {
+    success: boolean;
+    message: string;
+    affectedPlayerIds: string[];
+    newTarget?: Player;
+    hunterId?: string;
+    gameOver?: boolean;
+  } {
+    const victim = this.gameState.players[victimId];
+
+    if (!victim) {
+      return { success: false, message: 'Player not found', affectedPlayerIds: [] };
+    }
+
     if (!victim.isAlive) {
-      return { success: false, message: 'Player is already dead' };
+      return { success: false, message: 'Player is already eliminated', affectedPlayerIds: [] };
     }
 
-    // EMERGENCY WORKAROUND: Allow self-elimination without killer confirmation
-    if (!killerId) {
-      // Self-elimination
-      victim.isAlive = false;
-      victim.currentTarget = undefined;
-      victim.currentKillMission = undefined;
-      victim.currentQuest = this.getRandomQuest();
-      victim.pendingKillConfirmation = undefined;
+    const affectedPlayerIds: string[] = [victimId];
 
-      // Rebuild target chain to maintain circular structure
-      this.rebuildTargetChain();
+    // Capture victim's old target BEFORE mutating victim
+    const victimOldTargetId = victim.currentTarget;
 
-      console.log(`Self-elimination: ${victim.name} declared themselves dead`);
-      
-      return { 
-        success: true, 
-        message: 'Self-elimination confirmed'
-      };
+    // If victim had a pending kill declaration against their own target, clear it
+    if (victimOldTargetId) {
+      const victimsTarget = this.gameState.players[victimOldTargetId];
+      if (victimsTarget?.pendingKillConfirmation?.killerId === victimId) {
+        victimsTarget.pendingKillConfirmation = undefined;
+        affectedPlayerIds.push(victimOldTargetId);
+      }
+      this.killConfirmations.delete(`${victimId}-${victimOldTargetId}`);
     }
 
-    // Original confirmation logic with killer
-    const killer = this.gameState.players[killerId];
-    const confirmationId = `${killerId}-${victimId}`;
-    const confirmation = this.killConfirmations.get(confirmationId);
+    // Identify who was hunting the victim
+    let hunter: Player | undefined;
 
-    if (!killer || !victim || !confirmation) {
-      return { success: false, message: 'Invalid kill confirmation' };
+    if (killerId) {
+      const killer = this.gameState.players[killerId];
+      const confirmationId = `${killerId}-${victimId}`;
+      const confirmation = this.killConfirmations.get(confirmationId);
+
+      if (!killer || !confirmation) {
+        return { success: false, message: 'Invalid kill confirmation', affectedPlayerIds: [] };
+      }
+
+      if (!victim.pendingKillConfirmation || victim.pendingKillConfirmation.killerId !== killerId) {
+        return { success: false, message: 'No pending kill confirmation from this killer', affectedPlayerIds: [] };
+      }
+
+      confirmation.confirmed = true;
+      killer.kills += 1;
+      hunter = killer;
+    } else {
+      // Self-elimination: find whoever was hunting this victim
+      hunter = Object.values(this.gameState.players).find(
+        p => p.isAlive && p.id !== victimId && p.currentTarget === victimId
+      );
     }
 
-    if (!victim.pendingKillConfirmation || victim.pendingKillConfirmation.killerId !== killerId) {
-      return { success: false, message: 'No pending kill confirmation from this killer' };
-    }
-
-    // Process the kill
+    // Mark victim as eliminated and assign an environmental quest
     victim.isAlive = false;
     victim.currentTarget = undefined;
-    victim.currentKillMission = undefined; // Clear kill mission since they're dead
-    victim.currentQuest = this.getRandomQuest(); // Give environmental quest to dead player
+    victim.currentKillMission = undefined;
+    victim.currentQuest = this.getRandomQuest();
     victim.pendingKillConfirmation = undefined;
 
-    // Killer inherits victim's target and gets a kill point
-    const victimTarget = this.getCurrentTarget(victimId);
-    killer.kills += 1;
-    killer.currentTarget = victim.currentTarget;
+    // Remove victim from circular chain
+    this.gameState.targetChain = this.gameState.targetChain.filter(id => id !== victimId);
 
-    // Mark confirmation as completed
-    confirmation.confirmed = true;
+    const alivePlayers = Object.values(this.gameState.players).filter(p => p.isAlive);
+    let newTarget: Player | undefined;
 
-    // Rebuild target chain to maintain circular structure
-    this.rebuildTargetChain();
+    if (alivePlayers.length <= 1) {
+      this.finishGame(alivePlayers[0]);
+      if (alivePlayers[0]) {
+        affectedPlayerIds.push(alivePlayers[0].id);
+      }
+    } else if (hunter && hunter.isAlive) {
+      if (victimOldTargetId && victimOldTargetId !== hunter.id && this.gameState.players[victimOldTargetId]?.isAlive) {
+        hunter.currentTarget = victimOldTargetId;
+        hunter.currentKillMission = this.getRandomKillMission();
+        newTarget = this.gameState.players[victimOldTargetId];
+        affectedPlayerIds.push(hunter.id);
+      } else {
+        // Fallback if chain was somehow broken
+        this.rebuildTargetChain();
+        alivePlayers.forEach(p => affectedPlayerIds.push(p.id));
+        newTarget = this.getCurrentTarget(hunter.id);
+      }
+    }
 
-    console.log(`Kill confirmed: ${killer.name} eliminated ${victim.name}`);
-    
-    return { 
-      success: true, 
-      message: 'Kill confirmed successfully',
-      newTarget: victimTarget
+    console.log(
+      killerId
+        ? `Kill confirmed in ${this.sessionCode}: ${hunter?.name} eliminated ${victim.name}`
+        : `Self-elimination in ${this.sessionCode}: ${victim.name}`
+    );
+
+    return {
+      success: true,
+      message: killerId ? 'Elimination confirmed!' : 'Self-elimination confirmed',
+      affectedPlayerIds: Array.from(new Set(affectedPlayerIds)),
+      newTarget,
+      hunterId: hunter?.id,
+      gameOver: this.gameState.gameOver
     };
   }
 
@@ -502,7 +661,7 @@ export class GameService {
   requestQuestConfirmation(playerId: string, witnessId: string): { success: boolean; message: string } {
     const player = this.gameState.players[playerId];
     const witness = this.gameState.players[witnessId];
-    
+
     if (!player || !witness) {
       return { success: false, message: 'Player or witness not found' };
     }
@@ -515,7 +674,6 @@ export class GameService {
       return { success: false, message: 'You cannot witness your own quest completion' };
     }
 
-    // Set up pending quest confirmation for the witness
     witness.pendingQuestConfirmation = {
       questCompleterPlayerId: playerId,
       questCompleterName: player.name,
@@ -523,8 +681,8 @@ export class GameService {
       timestamp: Date.now()
     };
 
-    console.log(`Quest confirmation requested: ${player.name} -> ${witness.name}`);
-    return { success: true, message: 'Quest confirmation requested from witness' };
+    console.log(`Quest confirmation requested in ${this.sessionCode}: ${player.name} -> ${witness.name}`);
+    return { success: true, message: `Sent quest confirmation request to ${witness.name}` };
   }
 
   // Confirm quest completion as a witness
@@ -540,18 +698,15 @@ export class GameService {
       return { success: false, message: 'No pending quest confirmation for this player' };
     }
 
-    // Complete the quest
     questCompleter.questsCompleted += 1;
-    const newQuest = this.getRandomQuest();
+    const newQuest = this.getRandomQuest(questCompleter.currentQuest);
     questCompleter.currentQuest = newQuest;
-    
-    // Clear the pending confirmation
     witness.pendingQuestConfirmation = undefined;
 
-    console.log(`Quest confirmed by ${witness.name} for ${questCompleter.name}. New quest: ${newQuest}`);
-    
-    return { 
-      success: true, 
+    console.log(`Quest confirmed by ${witness.name} for ${questCompleter.name} in ${this.sessionCode}`);
+
+    return {
+      success: true,
       message: 'Quest confirmed by witness!',
       newQuest
     };
@@ -569,19 +724,21 @@ export class GameService {
       return { success: false, message: 'No pending quest confirmation for this player' };
     }
 
-    // Clear the pending confirmation without completing the quest
     witness.pendingQuestConfirmation = undefined;
 
     console.log(`Quest denied by ${witness.name} for player ${questCompleterPlayerId}`);
-    
-    return { 
-      success: true, 
+
+    return {
+      success: true,
       message: 'Quest completion denied'
     };
   }
 
-  private getRandomQuest(): string {
-    return ENVIRONMENTAL_QUESTS[Math.floor(Math.random() * ENVIRONMENTAL_QUESTS.length)];
+  private getRandomQuest(exclude?: string): string {
+    const pool = exclude && ENVIRONMENTAL_QUESTS.length > 1
+      ? ENVIRONMENTAL_QUESTS.filter(q => q !== exclude)
+      : ENVIRONMENTAL_QUESTS;
+    return pool[Math.floor(Math.random() * pool.length)];
   }
 
   private getRandomKillMission(): string {
@@ -593,66 +750,91 @@ export class GameService {
     return { ...this.gameState };
   }
 
-  getPublicGameState(): any {
+  getPublicGameState(): PublicGameState {
+    const winner = this.gameState.winnerId ? this.gameState.players[this.gameState.winnerId] : undefined;
+    const players = Object.values(this.gameState.players);
     return {
       gameId: this.gameState.gameId,
+      sessionCode: this.gameState.sessionCode,
       gameStarted: this.gameState.gameStarted,
-      playerCount: Object.keys(this.gameState.players).length,
-      aliveCount: Object.values(this.gameState.players).filter(p => p.isAlive).length,
+      gameOver: this.gameState.gameOver,
+      winnerId: this.gameState.winnerId,
+      winnerName: winner?.name,
+      playerCount: players.length,
+      aliveCount: players.filter(p => p.isAlive).length,
       hostId: this.gameState.hostId,
-      players: Object.values(this.gameState.players).map(p => ({
+      players: players.map(p => ({
         id: p.id,
         name: p.name,
         avatar: p.avatar,
         isHost: p.isHost,
         isAlive: p.isAlive,
+        connected: p.connected !== false,
         kills: p.kills,
         questsCompleted: p.questsCompleted
       }))
     };
   }
 
-  // Cleanup inactive players (call periodically)
-  cleanupInactivePlayers(timeoutMs: number = 5 * 60 * 1000): string[] {
-    const now = Date.now();
-    const removedPlayers: string[] = [];
-
-    Object.entries(this.gameState.players).forEach(([playerId, player]) => {
-      if (now - player.lastSeen > timeoutMs) {
-        removedPlayers.push(player.name);
-        this.removePlayer(playerId);
-      }
-    });
-
-    if (removedPlayers.length > 0) {
-      console.log(`Cleaned up inactive players: ${removedPlayers.join(', ')}`);
-    }
-
-    return removedPlayers;
-  }
-
   startGame(): void {
     this.gameState.gameStarted = true;
-    
-    // Build target chain and assign kill missions for the first time
+    this.gameState.gameOver = false;
+    this.gameState.winnerId = undefined;
+    this.killConfirmations.clear();
+
+    // Ensure all players start alive and clean
+    for (const player of Object.values(this.gameState.players)) {
+      player.isAlive = true;
+      player.currentQuest = undefined;
+      player.pendingKillConfirmation = undefined;
+      player.pendingQuestConfirmation = undefined;
+    }
+
     this.rebuildTargetChain();
-    
-    console.log('Game started! Targets and kill missions assigned to all alive players.');
+    console.log(`Game started in ${this.sessionCode}!`);
   }
 
   canStartGame(playerId: string): boolean {
     const player = this.gameState.players[playerId];
     if (!player || !player.isHost) return false;
-    if (this.gameState.gameStarted) return false;
-    return Object.keys(this.gameState.players).length >= 2; // Need at least 2 players
+    if (this.gameState.gameStarted && !this.gameState.gameOver) return false;
+    return Object.keys(this.gameState.players).length >= 2;
   }
 
-  // Reset game to lobby phase
+  // Reset back to lobby while keeping players (for Play Again)
+  resetGameForNewRound(requesterId: string): { success: boolean; message: string } {
+    const player = this.gameState.players[requesterId];
+    if (!player || !player.isHost) {
+      return { success: false, message: 'Only the host can reset the game' };
+    }
+
+    this.gameState.gameStarted = false;
+    this.gameState.gameOver = false;
+    this.gameState.winnerId = undefined;
+    this.gameState.targetChain = [];
+    this.killConfirmations.clear();
+
+    for (const p of Object.values(this.gameState.players)) {
+      p.isAlive = true;
+      p.currentTarget = undefined;
+      p.currentKillMission = undefined;
+      p.currentQuest = undefined;
+      p.pendingKillConfirmation = undefined;
+      p.pendingQuestConfirmation = undefined;
+    }
+
+    console.log(`Game reset to lobby in ${this.sessionCode} by ${player.name}`);
+    return { success: true, message: 'Returned to lobby for a new round!' };
+  }
+
+  // Reset empty session to lobby phase
   private resetToLobby(): void {
     this.gameState.gameStarted = false;
+    this.gameState.gameOver = false;
+    this.gameState.winnerId = undefined;
     this.gameState.hostId = undefined;
     this.gameState.targetChain = [];
     this.killConfirmations.clear();
-    console.log('Game reset to lobby phase');
+    console.log(`Session ${this.sessionCode} reset to empty lobby`);
   }
 } 
