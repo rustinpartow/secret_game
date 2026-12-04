@@ -19,12 +19,16 @@ export interface Player {
   avatar: string;
   kills: number;
   questsCompleted: number;
+  roundsWon: number;
+  score: number;
   currentTarget?: string; // player ID
   currentQuest?: string; // Environmental quest (only when dead)
   currentKillMission?: string; // Kill mission for target (only when alive and has target)
   isAlive: boolean;
+  eliminatedReason?: 'killed' | 'self' | 'offline';
   isHost?: boolean; // Track if this player is the game host
   connected?: boolean; // Track socket connection status
+  disconnectedAt?: number; // Timestamp when socket disconnected (2-min offline kill timer)
   sessionCode: string; // Location ID or session code this player belongs to
   locationId: string;
   locationName: string;
@@ -56,9 +60,13 @@ export interface PublicPlayer {
   avatar: string;
   isHost?: boolean;
   isAlive: boolean;
+  eliminatedReason?: 'killed' | 'self' | 'offline';
   connected?: boolean;
+  disconnectedAt?: number;
   kills: number;
   questsCompleted: number;
+  roundsWon: number;
+  score: number;
 }
 
 export interface PublicGameState {

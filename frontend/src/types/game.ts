@@ -24,12 +24,16 @@ export interface Player {
   avatar: string;
   kills: number;
   questsCompleted: number;
+  roundsWon: number;
+  score: number;
   currentTarget?: string;
   currentQuest?: string;
   currentKillMission?: string;
   isAlive: boolean;
+  eliminatedReason?: 'killed' | 'self' | 'offline';
   isHost?: boolean;
   connected?: boolean;
+  disconnectedAt?: number;
   sessionCode: string;
   locationId: string;
   locationName: string;
@@ -43,9 +47,13 @@ export interface PublicPlayer {
   avatar: string;
   isHost?: boolean;
   isAlive: boolean;
+  eliminatedReason?: 'killed' | 'self' | 'offline';
   connected?: boolean;
+  disconnectedAt?: number;
   kills: number;
   questsCompleted: number;
+  roundsWon: number;
+  score: number;
 }
 
 export interface PublicGameState {

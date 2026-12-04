@@ -281,9 +281,11 @@ function App() {
 
   // Victory / Game Over screen
   if (gameState?.gameOver) {
-    const sortedPlayers = [...gameState.players].sort(
-      (a, b) => (b.kills * 2 + b.questsCompleted) - (a.kills * 2 + a.questsCompleted)
-    );
+    const sortedPlayers = [...gameState.players].sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      if (b.kills !== a.kills) return b.kills - a.kills;
+      return b.questsCompleted - a.questsCompleted;
+    });
     const winner = gameState.players.find(p => p.id === gameState.winnerId);
     const winnerAvatar = winner
       ? generateEvolvedRustinAvatar(winner.id, winner.kills, winner.questsCompleted)
@@ -344,7 +346,8 @@ function App() {
                     )}
                   </div>
                   <div className="font-mono-num text-xs font-bold text-[#5C6470]">
-                    {p.kills}K · {p.questsCompleted}Q
+                    <span className="text-[#14181F] mr-2">{p.score} pts</span>
+                    {p.kills}K · {p.questsCompleted}Q{p.roundsWon > 0 ? ` · ${p.roundsWon}W` : ''}
                   </div>
                 </div>
               ))}
@@ -404,39 +407,77 @@ function App() {
           onDenyQuestAsWitness={denyQuestAsWitness}
         />
 
-        {/* Compact Live Scoreboard */}
+        {/* Live Scoreboard */}
         {gameState && (
           <section className="sf-card p-5">
             <div className="flex items-center justify-between mb-3">
-              <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#5C6470]">
-                Players ({gameState.aliveCount} alive)
-              </h3>
-              <span className="font-mono-num text-[11px] text-[#5C6470]">
-                {directory.activeGameCount}/{directory.maxConcurrentGames} SF GAMES
+              <div>
+                <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#14181F]">
+                  Live Scoreboard
+                </h3>
+                <p className="text-[11px] text-[#5C6470]">
+                  100 pts/kill · 50 pts/quest · Offline &gt;2m = eliminated
+                </p>
+              </div>
+              <span className="font-mono-num text-[11px] font-bold text-[#5C6470]">
+                {gameState.aliveCount}/{gameState.playerCount} ALIVE
               </span>
             </div>
             <div className="space-y-1.5">
-              {gameState.players.map(p => (
+              {gameState.players.map((p, idx) => (
                 <div
                   key={p.id}
-                  className="flex items-center justify-between px-3 py-2 rounded-xl bg-[#FAF8F4] border border-[#ECE7DD] text-sm"
+                  className={`flex items-center justify-between px-3 py-2.5 rounded-xl border text-sm ${
+                    p.id === currentPlayer.id
+                      ? 'bg-[#FDF6F4] border-[#D94A2B]/35'
+                      : 'bg-[#FAF8F4] border-[#ECE7DD]'
+                  }`}
                 >
-                  <div className="flex items-center gap-2 min-w-0">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="font-mono-num text-xs font-bold text-[#5C6470] w-5">
+                      #{idx + 1}
+                    </span>
                     <span
                       className={`w-2 h-2 rounded-full flex-shrink-0 ${
-                        p.isAlive ? 'bg-[#1D6F4E]' : 'bg-stone-400'
+                        !p.isAlive
+                          ? 'bg-stone-400'
+                          : p.connected === false
+                          ? 'bg-amber-500'
+                          : 'bg-[#1D6F4E]'
                       }`}
                     />
-                    <span className={`font-semibold truncate ${p.isAlive ? 'text-[#14181F]' : 'text-[#5C6470] line-through'}`}>
-                      {p.name}
-                    </span>
-                    {p.id === currentPlayer.id && (
-                      <span className="text-xs font-bold text-[#D94A2B]">(You)</span>
-                    )}
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={`font-bold truncate ${
+                            p.isAlive ? 'text-[#14181F]' : 'text-[#5C6470] line-through'
+                          }`}
+                        >
+                          {p.name}
+                        </span>
+                        {p.id === currentPlayer.id && (
+                          <span className="text-[11px] font-bold text-[#D94A2B]">(You)</span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-[#5C6470]">
+                        {!p.isAlive
+                          ? p.eliminatedReason === 'offline'
+                            ? 'Eliminated (offline >2m)'
+                            : 'Eliminated'
+                          : p.connected === false
+                          ? 'Offline (<2m grace)'
+                          : 'Alive'}
+                      </div>
+                    </div>
                   </div>
-                  <span className="font-mono-num text-xs font-bold text-[#5C6470]">
-                    {p.kills}K · {p.questsCompleted}Q
-                  </span>
+                  <div className="text-right flex-shrink-0">
+                    <div className="font-mono-num text-xs font-extrabold text-[#14181F]">
+                      {p.score} pts
+                    </div>
+                    <div className="font-mono-num text-[11px] text-[#5C6470]">
+                      {p.kills}K · {p.questsCompleted}Q{p.roundsWon > 0 ? ` · ${p.roundsWon}W` : ''}
+                    </div>
+                  </div>
                 </div>
               ))}
             </div>

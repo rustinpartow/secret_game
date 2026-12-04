@@ -142,9 +142,16 @@ const Lobby: React.FC<LobbyProps> = ({
                     </div>
                   </div>
 
-                  <span className="text-xs font-bold text-[#1D6F4E] whitespace-nowrap">
-                    {player.connected === false ? 'Reconnecting...' : 'Ready'}
-                  </span>
+                  <div className="text-right flex-shrink-0">
+                    {player.score > 0 && (
+                      <div className="font-mono-num text-xs font-bold text-[#14181F]">
+                        {player.score} pts
+                      </div>
+                    )}
+                    <span className="text-xs font-bold text-[#1D6F4E] whitespace-nowrap">
+                      {player.connected === false ? 'Offline (<2m)' : 'Ready'}
+                    </span>
+                  </div>
                 </div>
               );
             })}
@@ -180,10 +187,11 @@ const Lobby: React.FC<LobbyProps> = ({
         <section className="sf-card p-5">
           <h3 className="text-sm font-extrabold text-[#14181F] mb-2">How It Works</h3>
           <ul className="text-xs text-[#5C6470] space-y-1.5 leading-relaxed">
-            <li>1. Everyone receives one secret target and a subtle social mission.</li>
+            <li>1. Everyone receives one secret target in a closed circle (Alice → Bob → Cory → Alice).</li>
             <li>2. Complete your mission on your target, then declare the elimination.</li>
-            <li>3. Once your target confirms, you inherit their target and a fresh mission.</li>
-            <li>4. Eliminated players switch to {gameState.locationName} quests verified by a witness.</li>
+            <li>3. Once confirmed, you inherit their target (+100 pts) and a fresh mission.</li>
+            <li>4. Stay active: logging off for more than 2 minutes eliminates you automatically.</li>
+            <li>5. Eliminated players switch to {gameState.locationName} quests (+50 pts each, verified by a witness).</li>
           </ul>
         </section>
       </main>

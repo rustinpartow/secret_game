@@ -123,7 +123,8 @@ const PlayerCard: React.FC<PlayerCardProps> = ({
             <div className="text-xs font-semibold text-[#5C6470] mt-0.5">
               {evolution.title} · Lv.{evolution.level}
             </div>
-            <div className="font-mono-num flex gap-4 text-xs text-[#14181F] font-bold mt-1.5">
+            <div className="font-mono-num flex flex-wrap gap-3 text-xs text-[#14181F] font-bold mt-1.5">
+              <span className="text-[#D94A2B]">{player.score} PTS</span>
               <span>{player.kills} {player.kills === 1 ? 'KILL' : 'KILLS'}</span>
               <span>{player.questsCompleted} {player.questsCompleted === 1 ? 'QUEST' : 'QUESTS'}</span>
             </div>
@@ -152,7 +153,13 @@ const PlayerCard: React.FC<PlayerCardProps> = ({
               : 'bg-stone-100 text-[#5C6470] border border-[#E4DFD5]'
           }`}
         >
-          <span>{player.isAlive ? 'ALIVE · HUNTING' : 'ELIMINATED · QUEST MODE'}</span>
+          <span>
+            {player.isAlive
+              ? 'ALIVE · HUNTING'
+              : player.eliminatedReason === 'offline'
+              ? 'ELIMINATED (OFFLINE >2 MIN) · QUEST MODE'
+              : 'ELIMINATED · QUEST MODE'}
+          </span>
           <span className="truncate ml-2">{player.locationName}</span>
         </div>
       </section>

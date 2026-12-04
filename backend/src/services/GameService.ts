@@ -311,8 +311,12 @@ export class GameService {
       avatar,
       kills: 0,
       questsCompleted: 0,
+      roundsWon: 0,
+      score: 0,
       isAlive: true,
+      eliminatedReason: undefined,
       connected: true,
+      disconnectedAt: undefined,
       sessionCode: this.sessionCode,
       locationId: this.location.id,
       locationName: this.location.name,
@@ -363,12 +367,101 @@ export class GameService {
     return { player, affectedPlayerIds };
   }
 
+  private recomputeScore(player: Player): void {
+    player.score = player.kills * 100 + player.questsCompleted * 50 + player.roundsWon * 150;
+  }
+
+  findDisconnectedPlayerByName(name: string): Player | undefined {
+    const target = name.trim().toLowerCase();
+    if (!target) return undefined;
+    return Object.values(this.gameState.players).find(
+      p => p.connected === false && p.name.toLowerCase() === target
+    );
+  }
+
   setPlayerConnected(playerId: string, connected: boolean): Player | undefined {
     const player = this.gameState.players[playerId];
     if (!player) return undefined;
     player.connected = connected;
+    player.disconnectedAt = connected ? undefined : Date.now();
     player.lastSeen = Date.now();
     return player;
+  }
+
+  // Eliminate a player who stayed disconnected for > 2 minutes during an active game.
+  // Keeps them on the scoreboard & assigns a quest if they later return.
+  eliminateForDisconnect(playerId: string): {
+    eliminated: boolean;
+    affectedPlayerIds: string[];
+    hunterId?: string;
+    newTarget?: Player;
+    gameOver?: boolean;
+  } {
+    const victim = this.gameState.players[playerId];
+    if (!victim || !this.gameState.gameStarted || this.gameState.gameOver || !victim.isAlive) {
+      return { eliminated: false, affectedPlayerIds: [] };
+    }
+
+    const affectedPlayerIds: string[] = [playerId];
+    const victimOldTargetId = victim.currentTarget;
+
+    // Clear any pending kill claim victim had made against their own target
+    if (victimOldTargetId) {
+      const victimsTarget = this.gameState.players[victimOldTargetId];
+      if (victimsTarget?.pendingKillConfirmation?.killerId === playerId) {
+        victimsTarget.pendingKillConfirmation = undefined;
+        affectedPlayerIds.push(victimOldTargetId);
+      }
+      this.killConfirmations.delete(`${playerId}-${victimOldTargetId}`);
+    }
+
+    // Clear any pending kill claim against victim
+    if (victim.pendingKillConfirmation) {
+      this.killConfirmations.delete(`${victim.pendingKillConfirmation.killerId}-${playerId}`);
+      victim.pendingKillConfirmation = undefined;
+    }
+
+    const hunter = Object.values(this.gameState.players).find(
+      p => p.isAlive && p.id !== playerId && p.currentTarget === playerId
+    );
+
+    victim.isAlive = false;
+    victim.eliminatedReason = 'offline';
+    victim.currentTarget = undefined;
+    victim.currentKillMission = undefined;
+    victim.currentQuest = this.getRandomQuest();
+
+    this.gameState.targetChain = this.gameState.targetChain.filter(id => id !== playerId);
+
+    const alivePlayers = Object.values(this.gameState.players).filter(p => p.isAlive);
+    let newTarget: Player | undefined;
+
+    if (alivePlayers.length <= 1) {
+      this.finishGame(alivePlayers[0]);
+      if (alivePlayers[0]) {
+        affectedPlayerIds.push(alivePlayers[0].id);
+      }
+    } else if (hunter && hunter.isAlive) {
+      if (victimOldTargetId && victimOldTargetId !== hunter.id && this.gameState.players[victimOldTargetId]?.isAlive) {
+        hunter.currentTarget = victimOldTargetId;
+        hunter.currentKillMission = this.getRandomKillMission();
+        newTarget = this.gameState.players[victimOldTargetId];
+        affectedPlayerIds.push(hunter.id);
+      } else {
+        this.rebuildTargetChain();
+        alivePlayers.forEach(p => affectedPlayerIds.push(p.id));
+        newTarget = this.getCurrentTarget(hunter.id);
+      }
+    }
+
+    console.log(`Offline timeout (>2m): ${victim.name} eliminated in ${this.sessionCode}`);
+    return {
+      eliminated: true,
+      affectedPlayerIds: Array.from(new Set(affectedPlayerIds)),
+      hunterId: hunter?.id,
+      newTarget,
+      gameOver: this.gameState.gameOver
+    };
   }
 
   removePlayer(playerId: string): { removed: boolean; affectedPlayerIds: string[] } {
@@ -479,6 +572,8 @@ export class GameService {
     this.gameState.gameOver = true;
     this.gameState.winnerId = winner?.id;
     if (winner) {
+      winner.roundsWon += 1;
+      this.recomputeScore(winner);
       winner.currentTarget = undefined;
       winner.currentKillMission = undefined;
       winner.pendingKillConfirmation = undefined;
@@ -615,6 +710,7 @@ export class GameService {
 
       confirmation.confirmed = true;
       killer.kills += 1;
+      this.recomputeScore(killer);
       hunter = killer;
     } else {
       // Self-elimination: find whoever was hunting this victim
@@ -625,6 +721,7 @@ export class GameService {
 
     // Mark victim as eliminated and assign an environmental quest
     victim.isAlive = false;
+    victim.eliminatedReason = killerId ? 'killed' : 'self';
     victim.currentTarget = undefined;
     victim.currentKillMission = undefined;
     victim.currentQuest = this.getRandomQuest();
@@ -713,6 +810,7 @@ export class GameService {
     }
 
     questCompleter.questsCompleted += 1;
+    this.recomputeScore(questCompleter);
     const newQuest = this.getRandomQuest(questCompleter.currentQuest);
     questCompleter.currentQuest = newQuest;
     witness.pendingQuestConfirmation = undefined;
@@ -773,7 +871,12 @@ export class GameService {
 
   getPublicGameState(): PublicGameState {
     const winner = this.gameState.winnerId ? this.gameState.players[this.gameState.winnerId] : undefined;
-    const players = Object.values(this.gameState.players);
+    const players = Object.values(this.gameState.players).sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      if (b.kills !== a.kills) return b.kills - a.kills;
+      if (Number(b.isAlive) !== Number(a.isAlive)) return Number(b.isAlive) - Number(a.isAlive);
+      return a.name.localeCompare(b.name);
+    });
     return {
       gameId: this.gameState.gameId,
       sessionCode: this.gameState.sessionCode,
@@ -794,9 +897,13 @@ export class GameService {
         avatar: p.avatar,
         isHost: p.isHost,
         isAlive: p.isAlive,
+        eliminatedReason: p.eliminatedReason,
         connected: p.connected !== false,
+        disconnectedAt: p.disconnectedAt,
         kills: p.kills,
-        questsCompleted: p.questsCompleted
+        questsCompleted: p.questsCompleted,
+        roundsWon: p.roundsWon,
+        score: p.score
       }))
     };
   }
@@ -815,9 +922,10 @@ export class GameService {
     this.gameState.winnerId = undefined;
     this.killConfirmations.clear();
 
-    // Ensure all players start alive and clean
+    // Ensure all players start alive and clean (preserving scoreboard stats across rounds)
     for (const player of Object.values(this.gameState.players)) {
       player.isAlive = true;
+      player.eliminatedReason = undefined;
       player.currentQuest = undefined;
       player.pendingKillConfirmation = undefined;
       player.pendingQuestConfirmation = undefined;
@@ -849,6 +957,7 @@ export class GameService {
 
     for (const p of Object.values(this.gameState.players)) {
       p.isAlive = true;
+      p.eliminatedReason = undefined;
       p.currentTarget = undefined;
       p.currentKillMission = undefined;
       p.currentQuest = undefined;

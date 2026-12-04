@@ -77,7 +77,7 @@ function createClient(name) {
 async function run() {
   console.log('🚀 Starting backend on port', PORT);
   const server = spawn('node', [path.resolve(__dirname, '../backend/dist/index.js')], {
-    env: { ...process.env, PORT: String(PORT), DISCONNECT_GRACE_MS: '500', MAX_CONCURRENT_GAMES: '10' },
+    env: { ...process.env, PORT: String(PORT), DISCONNECT_GRACE_MS: '700', MAX_CONCURRENT_GAMES: '10' },
     stdio: ['ignore', 'pipe', 'pipe']
   });
 
@@ -100,34 +100,64 @@ async function run() {
     assert.strictEqual(locData.activeGameCount, 0, 'Initial active games should be 0');
     console.log('✅ 50 San Francisco location lobbies exposed & ready');
 
-    // 2. Full gameplay test at Dolores Park
+    // 2. Full gameplay + cycle sanity + exit/rejoin + offline >2m kill + scoreboard at Dolores Park
     const alice = createClient('Alice');
     const bob = createClient('Bob');
-    const charlie = createClient('Charlie');
-    clients.push(alice, bob, charlie);
+    const cory = createClient('Cory');
+    const dana = createClient('Dana');
+    clients.push(alice, bob, cory, dana);
 
-    await Promise.all([alice.connect(), bob.connect(), charlie.connect()]);
+    await Promise.all([alice.connect(), bob.connect(), cory.connect(), dana.connect()]);
     await alice.joinLocation('dolores-park');
     assert.strictEqual(alice.player.isHost, true);
     assert.strictEqual(alice.gameState.locationName, 'Mission Dolores Park');
 
     await bob.joinLocation('dolores-park');
-    await charlie.joinLocation('dolores-park');
-    await alice.waitUntil(() => alice.gameState.playerCount === 3, '3 players in Dolores Park');
+    await cory.joinLocation('dolores-park');
+    await dana.joinLocation('dolores-park');
+    await alice.waitUntil(() => alice.gameState.playerCount === 4, '4 players in Dolores Park');
 
     alice.socket.emit('startGame');
     await Promise.all([
       alice.waitUntil(() => alice.gameState.gameStarted && alice.target, 'Alice target'),
       bob.waitUntil(() => bob.gameState.gameStarted && bob.target, 'Bob target'),
-      charlie.waitUntil(() => charlie.gameState.gameStarted && charlie.target, 'Charlie target')
+      cory.waitUntil(() => cory.gameState.gameStarted && cory.target, 'Cory target'),
+      dana.waitUntil(() => dana.gameState.gameStarted && dana.target, 'Dana target')
     ]);
 
-    const byId = { [alice.player.id]: alice, [bob.player.id]: bob, [charlie.player.id]: charlie };
+    const byId = {
+      [alice.player.id]: alice,
+      [bob.player.id]: bob,
+      [cory.player.id]: cory,
+      [dana.player.id]: dana
+    };
+
+    // Verify 4-player single Hamiltonian cycle: c1 -> c2 -> c3 -> c4 -> c1
     const c1 = alice;
     const c2 = byId[c1.target.id];
     const c3 = byId[c2.target.id];
-    assert.strictEqual(c3.target.id, c1.player.id, '3-cycle verified');
+    const c4 = byId[c3.target.id];
+    const visited = new Set([c1.player.id, c2.player.id, c3.player.id, c4.player.id]);
+    assert.strictEqual(visited.size, 4, 'All 4 players must be in one single cycle');
+    assert.strictEqual(c4.target.id, c1.player.id, 'Cycle must close cleanly back to c1');
+    console.log(`✅ 4-player cycle verified: ${c1.name} -> ${c2.name} -> ${c3.name} -> ${c4.name} -> ${c1.name}`);
+
     const c3OriginalMission = c3.player.currentKillMission;
+
+    // Exit & come back in within grace period using SAME NAME (fresh socket, no localStorage)
+    const c4SavedTargetId = c4.target.id;
+    const c4SavedMission = c4.player.currentKillMission;
+    const c4Name = c4.name;
+    c4.close();
+    await wait(150); // still within 700ms grace window
+    const c4Back = createClient(c4Name);
+    clients.push(c4Back);
+    await c4Back.connect();
+    await c4Back.joinLocation('dolores-park');
+    assert.strictEqual(c4Back.player.id, c4.player.id, 'Rejoining by name reclaims exact player ID');
+    assert.strictEqual(c4Back.target.id, c4SavedTargetId, 'Rejoining preserves exact target');
+    assert.strictEqual(c4Back.player.currentKillMission, c4SavedMission, 'Rejoining preserves exact mission');
+    console.log('✅ Exit & return within grace period restored exact player state');
 
     // Kill claim + deny
     c1.socket.emit('declareKill', c2.player.id);
@@ -136,37 +166,60 @@ async function run() {
     await c2.waitUntil(() => !c2.player.pendingKillConfirmation, 'kill denied');
     assert.strictEqual(c2.player.isAlive, true);
 
-    // Kill claim + confirm + target inheritance + mission preservation
+    // Kill claim + confirm + target inheritance + mission preservation + scoreboard update
     c1.socket.emit('declareKill', c2.player.id);
     await c2.waitUntil(() => c2.player.pendingKillConfirmation?.killerId === c1.player.id, 'kill claim 2');
     c2.socket.emit('confirmDeath', c1.player.id);
     await Promise.all([
       c2.waitUntil(() => !c2.player.isAlive && !!c2.player.currentQuest, 'c2 quest assigned'),
-      c1.waitUntil(() => c1.player.kills === 1 && c1.target?.id === c3.player.id, 'c1 inherits c3')
+      c1.waitUntil(() => c1.player.kills === 1 && c1.player.score === 100 && c1.target?.id === c3.player.id, 'c1 gets 100 pts + inherits c3')
     ]);
-    assert.strictEqual(c3.player.currentKillMission, c3OriginalMission, '3rd player mission preserved');
+    assert.strictEqual(c3.target.id, c4.player.id, 'c3 target undisturbed');
+    assert.strictEqual(c3.player.currentKillMission, c3OriginalMission, 'c3 mission preserved');
     assert(!c2.player.currentQuest.includes('Golden Gate Park'), 'Quest should not hardcode Golden Gate Park at Dolores Park');
 
-    // Witness quest confirmation
+    // Witness quest confirmation (+50 pts)
     const q1 = c2.player.currentQuest;
     c2.socket.emit('requestQuestConfirmation', c3.player.id);
     await c3.waitUntil(() => c3.player.pendingQuestConfirmation?.questCompleterPlayerId === c2.player.id, 'witness req');
     c3.socket.emit('confirmQuest', c2.player.id);
-    await c2.waitUntil(() => c2.player.questsCompleted === 1 && c2.player.currentQuest !== q1, 'quest confirmed');
+    await c2.waitUntil(() => c2.player.questsCompleted === 1 && c2.player.score === 50 && c2.player.currentQuest !== q1, 'quest confirmed +50 pts');
 
-    // Final kill -> winner -> Play Again -> host transfer
-    c1.socket.emit('declareKill', c3.player.id);
-    await c3.waitUntil(() => c3.player.pendingKillConfirmation?.killerId === c1.player.id, 'final kill claim');
-    c3.socket.emit('confirmDeath', c1.player.id);
+    // Offline >2m timeout (700ms in test): c3 disconnects and stays offline -> eliminated, c1 inherits c4!
+    c3.close();
+    await c1.waitUntil(() => c1.target?.id === c4.player.id && c1.gameState.aliveCount === 2, 'c3 eliminated for offline timeout & c1 inherits c4');
+    const c3BoardEntry = c1.gameState.players.find(p => p.id === c3.player.id);
+    assert(c3BoardEntry, 'Offline-eliminated player stays on scoreboard');
+    assert.strictEqual(c3BoardEntry.isAlive, false);
+    assert.strictEqual(c3BoardEntry.eliminatedReason, 'offline');
+    // c3 returns later -> still sees offline elimination + environmental quest
+    const c3BackLate = createClient(c3.name);
+    clients.push(c3BackLate);
+    await c3BackLate.connect();
+    await c3BackLate.joinLocation('dolores-park');
+    assert.strictEqual(c3BackLate.player.isAlive, false, 'Late returner sees they were eliminated');
+    assert.strictEqual(c3BackLate.player.eliminatedReason, 'offline');
+    assert(c3BackLate.player.currentQuest, 'Late returner has an environmental quest');
+    console.log('✅ Offline >2m auto-elimination, target handoff, scoreboard retention, and late return verified');
+
+    // Final kill -> winner (+150 win bonus) -> scoreboard sorted -> Play Again preserves scores
+    c1.socket.emit('declareKill', c4Back.player.id);
+    await c4Back.waitUntil(() => c4Back.player.pendingKillConfirmation?.killerId === c1.player.id, 'final kill claim');
+    c4Back.socket.emit('confirmDeath', c1.player.id);
     await c1.waitUntil(() => c1.gameState.gameOver && c1.gameState.winnerId === c1.player.id, 'game over');
+    assert.strictEqual(c1.player.kills, 2);
+    assert.strictEqual(c1.player.roundsWon, 1);
+    assert.strictEqual(c1.player.score, 350, '2 kills (200) + 1 round win (150) = 350 pts');
+    assert.strictEqual(c1.gameState.players[0].id, c1.player.id, 'Winner is #1 on scoreboard');
 
     alice.socket.emit('resetGame');
-    await alice.waitUntil(() => !alice.gameState.gameStarted && !alice.gameState.gameOver, 'reset to lobby');
-    alice.socket.emit('leaveGame');
-    bob.socket.emit('leaveGame');
-    charlie.socket.emit('leaveGame');
+    await alice.waitUntil(() => !alice.gameState.gameStarted && !alice.gameState.gameOver && alice.player.score === 350, 'Play Again preserves scoreboard');
+    c1.socket.emit('leaveGame');
+    c2.socket.emit('leaveGame');
+    c3BackLate.socket.emit('leaveGame');
+    c4Back.socket.emit('leaveGame');
     await wait(150);
-    console.log('✅ Core SF gameplay loop verified at Mission Dolores Park');
+    console.log('✅ Scoreboard math, ranking, and Play Again persistence verified');
 
     // 3. Spin up 10 SIMULTANEOUS active games across 10 different SF locations!
     const activeGames = [];

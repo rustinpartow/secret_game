@@ -11,7 +11,7 @@ const app = express();
 const server = createServer(app);
 const sessionManager = new GameSessionManager();
 
-const DISCONNECT_GRACE_MS = Number(process.env.DISCONNECT_GRACE_MS || 30_000);
+const DISCONNECT_GRACE_MS = Number(process.env.DISCONNECT_GRACE_MS || 120_000); // 2 minutes before offline elimination / lobby removal
 
 // CORS configuration: allow localhost, configured origins, and Vercel/Railway previews
 const configuredOrigins = (process.env.CORS_ORIGIN || process.env.FRONTEND_URL || '')
@@ -128,6 +128,26 @@ io.on('connection', (socket: Socket) => {
 
       const targetCode = playerData.locationId || playerData.sessionCode;
       const gameService = sessionManager.getOrCreateSession(targetCode);
+
+      // If this player exited and came back with the same name while disconnected,
+      // reclaim their existing state (target, mission, kills, quests, scoreboard).
+      const disconnectedMatch = gameService.findDisconnectedPlayerByName(playerData.name);
+      if (disconnectedMatch) {
+        clearDisconnectTimer(disconnectedMatch.id);
+        const prev = playerSockets.get(disconnectedMatch.id);
+        if (prev && prev.socketId !== socket.id) {
+          socketPlayers.delete(prev.socketId);
+        }
+        gameService.setPlayerConnected(disconnectedMatch.id, true);
+        playerSockets.set(disconnectedMatch.id, { socketId: socket.id, sessionCode: gameService.sessionCode });
+        socketPlayers.set(socket.id, { playerId: disconnectedMatch.id, sessionCode: gameService.sessionCode });
+        socket.join(gameService.sessionCode);
+        syncPlayer(gameService, disconnectedMatch.id);
+        broadcastSessionState(gameService);
+        socket.emit('info', `Welcome back, ${disconnectedMatch.name}! Your game state was restored.`);
+        return;
+      }
+
       const { player, affectedPlayerIds } = gameService.addPlayer(playerData.name, playerData.avatar || '');
 
       playerSockets.set(player.id, { socketId: socket.id, sessionCode: gameService.sessionCode });
@@ -563,8 +583,34 @@ io.on('connection', (socket: Socket) => {
         const timer = setTimeout(() => {
           const latest = playerSockets.get(playerId);
           if (!latest || latest.socketId === socket.id) {
-            console.log(`Grace period expired for player ${playerId} in session ${sessionCode}; removing.`);
-            removePlayerFromSession(playerId, sessionCode);
+            const currentGame = sessionManager.getSession(sessionCode);
+            if (!currentGame) return;
+            const state = currentGame.getGameState();
+            const disconnectedPlayer = currentGame.getPlayer(playerId);
+
+            if (state.gameStarted && !state.gameOver && disconnectedPlayer?.isAlive) {
+              // In a live game: offline > 2 min = eliminated (killed), kept on scoreboard
+              const result = currentGame.eliminateForDisconnect(playerId);
+              if (result.eliminated) {
+                result.affectedPlayerIds.forEach(id => syncPlayer(currentGame, id));
+                if (result.hunterId) {
+                  const hunterInfo = playerSockets.get(result.hunterId);
+                  if (hunterInfo) {
+                    io.to(hunterInfo.socketId).emit(
+                      'info',
+                      result.gameOver
+                        ? 'Your target timed out offline — you are the last survivor and win!'
+                        : `${disconnectedPlayer.name} was eliminated (offline >2m). New target: ${result.newTarget?.name || 'None'}`
+                    );
+                  }
+                }
+                broadcastSessionState(currentGame);
+              }
+            } else if (!state.gameStarted) {
+              // In lobby: remove player after 2 min offline
+              console.log(`Lobby offline timeout (>2m) for player ${playerId} in ${sessionCode}; removing.`);
+              removePlayerFromSession(playerId, sessionCode);
+            }
           }
         }, DISCONNECT_GRACE_MS);
 
