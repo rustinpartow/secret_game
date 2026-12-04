@@ -95,10 +95,12 @@ async function run() {
     const locRes = await fetch(`${BASE_URL}/api/locations`);
     assert.strictEqual(locRes.status, 200);
     const locData = await locRes.json();
-    assert.strictEqual(locData.locations.length, 50, 'Should expose exactly 50 SF locations');
+    assert.strictEqual(locData.locations.length, 75, 'Should expose 75 SF + 15-min radius locations');
+    assert(locData.locations.some(l => l.id === 'brisbane-community-park'), 'Should include Brisbane');
+    assert(locData.locations.some(l => l.id === 'san-bruno-mountain'), 'Should include San Bruno Mountain');
     assert.strictEqual(locData.maxConcurrentGames, 10, 'Max concurrent games should be 10');
     assert.strictEqual(locData.activeGameCount, 0, 'Initial active games should be 0');
-    console.log('✅ 50 San Francisco location lobbies exposed & ready');
+    console.log('✅ 75 SF + 15-min radius location lobbies (incl. Brisbane) exposed & ready');
 
     // 2. Full gameplay + cycle sanity + exit/rejoin + offline >2m kill + scoreboard at Dolores Park
     const alice = createClient('Alice');

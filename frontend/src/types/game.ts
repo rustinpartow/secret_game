@@ -1,3 +1,9 @@
+export type LocationRegion =
+  | 'San Francisco'
+  | 'Brisbane & South'
+  | 'Marin & Headlands'
+  | 'Bay Islands & East';
+
 export type LocationCategory =
   | 'Parks & Meadows'
   | 'Waterfront & Beaches'
@@ -77,6 +83,7 @@ export interface LocationLobbySummary {
   id: string;
   name: string;
   neighborhood: string;
+  region: LocationRegion;
   category: LocationCategory;
   tagline: string;
   playerCount: number;

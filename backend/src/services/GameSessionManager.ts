@@ -110,6 +110,7 @@ export class GameSessionManager {
         id: loc.id,
         name: loc.name,
         neighborhood: loc.neighborhood,
+        region: loc.region,
         category: loc.category,
         tagline: loc.tagline,
         playerCount: players.length,

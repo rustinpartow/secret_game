@@ -44,7 +44,7 @@ const Lobby: React.FC<LobbyProps> = ({
             onClick={onLeaveGame}
             className="font-mono-num text-xs font-bold text-[#5A606B] hover:text-[#16181D] px-2.5 py-1.5 rounded-lg hover:bg-[#E8E1D2] transition-colors"
           >
-            ← 50 SF ZONES
+            ← ALL PARKS
           </button>
           <CapacityMeter
             active={directory.activeGameCount}

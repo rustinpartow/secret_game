@@ -1,4 +1,4 @@
-import { LocationCategory } from '../data/sfLocations';
+import { LocationCategory, LocationRegion } from '../data/sfLocations';
 
 export interface PendingKillConfirmation {
   killerId: string;
@@ -90,6 +90,7 @@ export interface LocationLobbySummary {
   id: string;
   name: string;
   neighborhood: string;
+  region: LocationRegion;
   category: LocationCategory;
   tagline: string;
   playerCount: number;

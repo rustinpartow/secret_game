@@ -1,8 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import {
   DirectorySnapshot,
-  LocationCategory,
-  LocationLobbySummary
+  LocationLobbySummary,
+  LocationRegion
 } from '../types/game';
 import { getRandomRustinAvatar } from '../utils/avatars';
 
@@ -16,58 +16,18 @@ interface LocationDirectoryProps {
 
 const PROFILE_NAME_KEY = 'secretGamePlayerName';
 
-const CATEGORIES: Array<'All' | 'Active Now' | LocationCategory> = [
+const REGIONS: Array<'All' | LocationRegion> = [
   'All',
-  'Active Now',
-  'Parks & Meadows',
-  'Waterfront & Beaches',
-  'Plazas & Markets',
-  'Hilltops & Views',
-  'Neighborhoods'
+  'San Francisco',
+  'Brisbane & South',
+  'Marin & Headlands',
+  'Bay Islands & East'
 ];
 
 function getDeepLinkedLocationId(): string {
   if (typeof window === 'undefined') return '';
   const params = new URLSearchParams(window.location.search);
   return (params.get('location') || params.get('code') || '').trim().toLowerCase();
-}
-
-function CategoryGlyph({ category }: { category: LocationCategory }) {
-  switch (category) {
-    case 'Parks & Meadows':
-      return (
-        <svg className="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6">
-          <path d="M8 2L3.5 8.5h3L4.5 12h7l-2-3.5h3L8 2z" strokeLinejoin="round" />
-          <path d="M8 12v2.5" strokeLinecap="round" />
-        </svg>
-      );
-    case 'Waterfront & Beaches':
-      return (
-        <svg className="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6">
-          <path d="M1.5 6.5c1.5-1.5 3-1.5 4.5 0s3 1.5 4.5 0 3-1.5 4-0.5" strokeLinecap="round" />
-          <path d="M1.5 10.5c1.5-1.5 3-1.5 4.5 0s3 1.5 4.5 0 3-1.5 4-0.5" strokeLinecap="round" />
-        </svg>
-      );
-    case 'Plazas & Markets':
-      return (
-        <svg className="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6">
-          <path d="M2.5 13.5h11M4 13.5V7m8 6.5V7M2.5 7l5.5-4 5.5 4" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      );
-    case 'Hilltops & Views':
-      return (
-        <svg className="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6">
-          <path d="M1.5 13L6.2 5l3 4.5 2-2.8L14.5 13H1.5z" strokeLinejoin="round" />
-        </svg>
-      );
-    case 'Neighborhoods':
-      return (
-        <svg className="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6">
-          <rect x="3" y="3.5" width="10" height="8" rx="1.5" />
-          <path d="M3 8.5h10M5.5 13l-1 1M10.5 13l1 1" strokeLinecap="round" />
-        </svg>
-      );
-  }
 }
 
 export function CapacityMeter({
@@ -87,13 +47,13 @@ export function CapacityMeter({
           ? 'bg-red-50 text-red-700 border-red-300'
           : 'bg-[#FFFDF9] text-[#16181D] border-[#D9D0BF]'
       }`}
-      title={`${active} of ${max} simultaneous San Francisco games currently live`}
+      title={`${active} of ${max} simultaneous games currently live`}
     >
       <div className="hidden sm:flex items-center gap-0.5" aria-hidden="true">
         {Array.from({ length: max }).map((_, i) => (
           <span
             key={i}
-            className={`w-1.5 h-3 rounded-[2px] transition-colors ${
+            className={`w-1.5 h-2.5 rounded-[2px] transition-colors ${
               !connected
                 ? 'bg-stone-300'
                 : i < active
@@ -133,16 +93,12 @@ const LocationDirectory: React.FC<LocationDirectoryProps> = ({
   });
   const [avatar, setAvatar] = useState<string>(() => getRandomRustinAvatar().svg);
   const [search, setSearch] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState<'All' | 'Active Now' | LocationCategory>('All');
+  const [selectedRegion, setSelectedRegion] = useState<'All' | LocationRegion>('All');
+  const [onlyActive, setOnlyActive] = useState(false);
   const [joiningId, setJoiningId] = useState<string | null>(null);
   const [nameError, setNameError] = useState(false);
 
   const deepLinkedId = useMemo(getDeepLinkedLocationId, []);
-  const locationIndexMap = useMemo(() => {
-    const map = new Map<string, number>();
-    directory.locations.forEach((loc, idx) => map.set(loc.id, idx + 1));
-    return map;
-  }, [directory.locations]);
 
   const featuredLocation = useMemo(
     () => directory.locations.find(l => l.id === deepLinkedId),
@@ -158,16 +114,13 @@ const LocationDirectory: React.FC<LocationDirectoryProps> = ({
     const q = search.trim().toLowerCase();
     return directory.locations
       .filter(loc => {
-        if (selectedCategory === 'Active Now') {
-          if (loc.playerCount === 0) return false;
-        } else if (selectedCategory !== 'All' && loc.category !== selectedCategory) {
-          return false;
-        }
+        if (onlyActive && loc.playerCount === 0) return false;
+        if (selectedRegion !== 'All' && loc.region !== selectedRegion) return false;
         if (!q) return true;
         return (
           loc.name.toLowerCase().includes(q) ||
           loc.neighborhood.toLowerCase().includes(q) ||
-          loc.category.toLowerCase().includes(q) ||
+          loc.region.toLowerCase().includes(q) ||
           loc.tagline.toLowerCase().includes(q)
         );
       })
@@ -175,7 +128,7 @@ const LocationDirectory: React.FC<LocationDirectoryProps> = ({
         if (a.playerCount !== b.playerCount) return b.playerCount - a.playerCount;
         return 0;
       });
-  }, [directory.locations, search, selectedCategory]);
+  }, [directory.locations, search, selectedRegion, onlyActive]);
 
   const handleNameChange = (value: string) => {
     setPlayerName(value);
@@ -208,29 +161,18 @@ const LocationDirectory: React.FC<LocationDirectoryProps> = ({
 
   return (
     <div className="min-h-screen pb-16">
-      {/* Top Field Header */}
+      {/* Minimal Header */}
       <header className="sticky top-0 z-30 bg-[#F2EDE2]/95 backdrop-blur border-b border-[#D9D0BF]">
-        <div className="max-w-4xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-[#C84326] text-white flex items-center justify-center shadow-[2px_2px_0_#16181D] border border-[#16181D] flex-shrink-0">
-              {/* Minimal Golden Gate tower motif */}
-              <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+        <div className="max-w-2xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-[#C84326] text-white flex items-center justify-center border border-[#16181D] shadow-[2px_2px_0_#16181D] flex-shrink-0">
+              <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3">
                 <path d="M4 18h16M7 18V5M17 18V5M7 9h10M7 13h10M2 14c3 0 5-4 5-9M22 14c-3 0-5-4-5-9M7 5c2.5 5 7.5 5 10 0" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
             </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h1 className="font-display text-lg sm:text-xl font-bold tracking-tight text-[#16181D] truncate">
-                  Secret Game
-                </h1>
-                <span className="hidden sm:inline font-mono-num text-[10px] font-bold uppercase tracking-widest px-1.5 py-0.5 rounded bg-[#E8E1D2] text-[#5A606B]">
-                  SF EDITION
-                </span>
-              </div>
-              <p className="text-xs text-[#5A606B] truncate">
-                50 always-open San Francisco field lobbies · Max 10 live hunts
-              </p>
-            </div>
+            <h1 className="font-display text-lg font-bold tracking-tight text-[#16181D] truncate">
+              Secret Game
+            </h1>
           </div>
 
           <CapacityMeter
@@ -241,20 +183,15 @@ const LocationDirectory: React.FC<LocationDirectoryProps> = ({
         </div>
       </header>
 
-      <main className="max-w-4xl mx-auto px-4 pt-5 space-y-5">
-        {/* Capacity Reached Dispatch */}
+      <main className="max-w-2xl mx-auto px-4 pt-6 space-y-5">
+        {/* Capacity Reached Banner */}
         {capacityBanner && (
-          <div className="bg-red-50 border-2 border-red-600 text-red-950 rounded-2xl p-4 flex items-start justify-between gap-3 shadow-[3px_3px_0_#DC2626]">
-            <div>
-              <div className="font-mono-num text-[11px] font-bold uppercase tracking-wider text-red-700 mb-0.5">
-                Dispatch // Capacity Reached
-              </div>
-              <p className="text-sm font-medium text-red-900">{capacityBanner}</p>
-            </div>
+          <div className="bg-red-50 border-2 border-red-600 text-red-950 rounded-2xl p-4 flex items-start justify-between gap-3">
+            <p className="text-sm font-medium text-red-900">{capacityBanner}</p>
             <button
               type="button"
               onClick={onDismissCapacityBanner}
-              className="text-red-700 hover:text-red-950 font-bold text-sm px-2 py-1"
+              className="text-red-700 hover:text-red-950 font-bold text-sm px-1"
               aria-label="Dismiss"
             >
               ✕
@@ -262,243 +199,188 @@ const LocationDirectory: React.FC<LocationDirectoryProps> = ({
           </div>
         )}
 
-        {/* Agent Field Pass (Identity) */}
-        <section className="sf-dossier-card overflow-hidden">
-          <div className="px-4 sm:px-5 py-2.5 bg-[#16181D] text-[#F2EDE2] flex items-center justify-between text-[11px] font-mono-num tracking-wider uppercase">
-            <span>SF Field Agent Pass</span>
-            <span className="text-[#E59886]">
-              {playerName.trim() ? `CODENAME: ${playerName.trim().toUpperCase()}` : 'UNREGISTERED'}
-            </span>
+        {/* Calm Intro + Single-Line Name & Avatar */}
+        <section className="space-y-3">
+          <div>
+            <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#16181D] tracking-tight">
+              Pick a park to play.
+            </h2>
+            <p className="text-sm text-[#5A606B] mt-0.5">
+              San Francisco &amp; 15-min surroundings — always-open lobbies.
+            </p>
           </div>
-          <div className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center gap-4">
-            <div className="flex items-center gap-3.5">
-              <button
-                type="button"
-                onClick={() => setAvatar(getRandomRustinAvatar().svg)}
-                className="w-16 h-16 rounded-2xl bg-[#F2EDE2] border-2 border-[#16181D] hover:border-[#C84326] transition-colors overflow-hidden flex-shrink-0 cursor-pointer shadow-[2px_2px_0_#16181D]"
-                title="Tap to swap your disguise"
-                dangerouslySetInnerHTML={{ __html: avatar }}
-              />
-              <div className="sm:hidden">
-                <div className="font-mono-num text-[11px] font-bold uppercase tracking-wider text-[#5A606B]">
-                  Agent Disguise
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setAvatar(getRandomRustinAvatar().svg)}
-                  className="text-xs font-bold text-[#C84326] hover:underline mt-0.5"
-                >
-                  Shuffle avatar ↻
-                </button>
-              </div>
-            </div>
 
-            <div className="flex-1">
-              <div className="flex items-center justify-between mb-1.5">
-                <label
-                  htmlFor="sf-player-name"
-                  className="font-mono-num text-[11px] font-bold uppercase tracking-wider text-[#5A606B]"
-                >
-                  Your Codename / Name
-                </label>
-                <button
-                  type="button"
-                  onClick={() => setAvatar(getRandomRustinAvatar().svg)}
-                  className="hidden sm:inline text-xs font-bold text-[#C84326] hover:underline"
-                >
-                  Shuffle avatar ↻
-                </button>
-              </div>
-              <input
-                id="sf-player-name"
-                type="text"
-                value={playerName}
-                onChange={(e) => handleNameChange(e.target.value)}
-                placeholder="Enter your name, then pick any SF drop zone below..."
-                maxLength={24}
-                className={`w-full px-4 py-3 rounded-xl border-2 text-base font-medium bg-[#FAF7F0] focus:bg-white focus:outline-none transition-all ${
-                  nameError
-                    ? 'border-red-600 bg-red-50/40'
-                    : 'border-[#D9D0BF] focus:border-[#16181D]'
-                }`}
-              />
-              {nameError && (
-                <p className="text-xs font-bold text-red-600 mt-1.5">
-                  Stamp your name on your pass first before entering a lobby.
-                </p>
-              )}
-            </div>
+          <div className="sf-card p-2.5 flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setAvatar(getRandomRustinAvatar().svg)}
+              className="w-11 h-11 rounded-xl bg-[#F2EDE2] border border-[#D9D0BF] hover:border-[#16181D] transition-colors overflow-hidden flex-shrink-0 cursor-pointer"
+              title="Tap to change avatar"
+              dangerouslySetInnerHTML={{ __html: avatar }}
+            />
+            <input
+              id="sf-player-name"
+              type="text"
+              value={playerName}
+              onChange={(e) => handleNameChange(e.target.value)}
+              placeholder="Your name..."
+              maxLength={24}
+              aria-label="Your name"
+              className={`flex-1 bg-transparent px-2 py-2 text-base font-semibold text-[#16181D] placeholder:text-[#8B8E94] focus:outline-none ${
+                nameError ? 'placeholder:text-red-500' : ''
+              }`}
+            />
+            <button
+              type="button"
+              onClick={() => setAvatar(getRandomRustinAvatar().svg)}
+              className="text-xs font-bold text-[#5A606B] hover:text-[#C84326] px-2.5 py-1.5 rounded-lg hover:bg-[#F2EDE2] transition-colors whitespace-nowrap"
+            >
+              ↻ Avatar
+            </button>
           </div>
+          {nameError && (
+            <p className="text-xs font-bold text-red-600 px-1">
+              Enter your name above, then tap any park below.
+            </p>
+          )}
         </section>
 
-        {/* Deep-linked Location Hero */}
+        {/* Direct Invite Card (only if ?location=... is in URL) */}
         {featuredLocation && (
-          <section className="sf-dossier-card p-5 border-[#C84326] shadow-[4px_4px_0_#C84326]">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div>
-                <div className="font-mono-num text-[11px] font-bold uppercase tracking-wider text-[#C84326] mb-1">
-                  Direct Invite · Drop Zone SF-{String(locationIndexMap.get(featuredLocation.id) || 1).padStart(2, '0')}
-                </div>
-                <h2 className="font-display text-2xl font-bold text-[#16181D]">
-                  {featuredLocation.name}
-                </h2>
-                <p className="text-sm text-[#5A606B] mt-0.5">
-                  {featuredLocation.neighborhood} · {featuredLocation.tagline}
-                </p>
+          <section className="sf-dossier-card p-4 flex items-center justify-between gap-4">
+            <div className="min-w-0">
+              <div className="font-mono-num text-[10px] font-bold uppercase tracking-wider text-[#C84326]">
+                Invited Lobby
               </div>
-              <button
-                type="button"
-                onClick={() => handleEnterLobby(featuredLocation)}
-                disabled={joiningId !== null}
-                className="btn-primary sm:w-auto sm:min-w-[180px]"
-              >
-                {joiningId === featuredLocation.id
-                  ? 'Deploying...'
-                  : featuredLocation.gameStarted && !featuredLocation.gameOver
-                  ? 'Join Live Hunt'
-                  : 'Enter Lobby'}
-              </button>
+              <div className="font-display text-lg font-bold text-[#16181D] truncate">
+                {featuredLocation.name}
+              </div>
+              <div className="text-xs text-[#5A606B] truncate">
+                {featuredLocation.neighborhood}
+              </div>
             </div>
+            <button
+              type="button"
+              onClick={() => handleEnterLobby(featuredLocation)}
+              disabled={joiningId !== null}
+              className="btn-primary w-auto px-5 py-2.5 text-sm min-h-[42px] whitespace-nowrap"
+            >
+              {joiningId === featuredLocation.id ? 'Joining...' : 'Join Lobby'}
+            </button>
           </section>
         )}
 
-        {/* Search & Filter Controls */}
-        <section className="space-y-3">
-          <div className="flex flex-col sm:flex-row gap-2.5 sm:items-center sm:justify-between">
-            <div className="relative flex-1">
-              <input
-                type="search"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search 50 SF parks, beaches, plazas, hilltops, or neighborhoods..."
-                className="w-full px-4 py-3 rounded-xl bg-[#FFFDF9] border-[1.5px] border-[#D9D0BF] text-sm font-medium focus:outline-none focus:border-[#16181D] shadow-[0_2px_0_rgba(22,24,29,0.05)]"
-              />
-            </div>
-            <div className="font-mono-num text-xs font-bold text-[#5A606B] sm:text-right px-1">
-              {filteredLocations.length} / {directory.locations.length} ZONES
-            </div>
+        {/* Quiet Search + Region Tabs */}
+        <section className="space-y-2.5">
+          <div className="flex items-center gap-2">
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={`Search ${directory.locations.length} parks (e.g. Dolores, Brisbane, Crissy)...`}
+              className="flex-1 px-3.5 py-2.5 rounded-xl bg-[#FFFDF9] border border-[#D9D0BF] text-sm focus:outline-none focus:border-[#16181D]"
+            />
+            {activeNowCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setOnlyActive(v => !v)}
+                className={`px-3 py-2.5 rounded-xl text-xs font-mono-num font-bold border whitespace-nowrap transition-colors ${
+                  onlyActive
+                    ? 'bg-[#1B6B4B] text-white border-[#1B6B4B]'
+                    : 'bg-[#FFFDF9] text-[#1B6B4B] border-[#1B6B4B]/40 hover:bg-emerald-50'
+                }`}
+              >
+                Active ({activeNowCount})
+              </button>
+            )}
           </div>
 
-          <div className="flex sm:flex-wrap gap-2 overflow-x-auto pb-1">
-            {CATEGORIES.map(cat => {
-              const isSelected = selectedCategory === cat;
-              const label =
-                cat === 'All'
-                  ? `All (${directory.locations.length})`
-                  : cat === 'Active Now'
-                  ? `Active Now (${activeNowCount})`
-                  : cat;
+          <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+            {REGIONS.map(region => {
+              const isSelected = selectedRegion === region;
               return (
                 <button
-                  key={cat}
+                  key={region}
                   type="button"
-                  onClick={() => setSelectedCategory(cat)}
-                  className={`px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-all border-[1.5px] ${
+                  onClick={() => setSelectedRegion(region)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors ${
                     isSelected
-                      ? 'bg-[#16181D] text-[#FFFDF9] border-[#16181D] shadow-[2px_2px_0_#C84326]'
-                      : 'bg-[#FFFDF9] text-[#3B404A] border-[#D9D0BF] hover:border-[#16181D]'
+                      ? 'bg-[#16181D] text-[#FFFDF9]'
+                      : 'text-[#5A606B] hover:bg-[#E8E1D2] hover:text-[#16181D]'
                   }`}
                 >
-                  {label}
+                  {region === 'All' ? `All (${directory.locations.length})` : region}
                 </button>
               );
             })}
           </div>
         </section>
 
-        {/* 50 SF Field Locations Grid */}
+        {/* Calm, Scannable Park Directory List */}
         {filteredLocations.length === 0 ? (
-          <div className="sf-card p-10 text-center">
-            <p className="font-display text-lg font-bold text-[#16181D]">
-              No drop zones match &ldquo;{search}&rdquo;
-            </p>
-            <p className="text-sm text-[#5A606B] mt-1">
-              Try searching a neighborhood like Mission, Marina, Sunset, or Presidio.
+          <div className="sf-card p-8 text-center">
+            <p className="font-display text-base font-bold text-[#16181D]">
+              No parks match &ldquo;{search}&rdquo;
             </p>
             <button
               type="button"
               onClick={() => {
                 setSearch('');
-                setSelectedCategory('All');
+                setSelectedRegion('All');
+                setOnlyActive(false);
               }}
-              className="mt-4 inline-flex px-4 py-2 rounded-xl text-xs font-bold bg-[#16181D] text-white"
+              className="mt-3 text-xs font-bold text-[#C84326] hover:underline"
             >
-              Show all 50 SF zones
+              Show all {directory.locations.length} parks
             </button>
           </div>
         ) : (
-          <section className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <section className="sf-card divide-y divide-[#ECE5D8] overflow-hidden">
             {filteredLocations.map((loc) => {
               const isLive = loc.gameStarted && !loc.gameOver;
               const hasLobbyPlayers = !isLive && loc.playerCount > 0;
               const isJoining = joiningId === loc.id;
-              const zoneNum = String(locationIndexMap.get(loc.id) || 0).padStart(2, '0');
 
               return (
-                <article
+                <button
                   key={loc.id}
-                  className={`sf-card p-4 flex flex-col justify-between transition-all hover:-translate-y-[1px] ${
-                    isLive
-                      ? 'border-[#1B6B4B] shadow-[3px_3px_0_rgba(27,107,75,0.22)]'
-                      : hasLobbyPlayers
-                      ? 'border-[#C84326] shadow-[3px_3px_0_rgba(200,67,38,0.18)]'
-                      : 'hover:border-[#16181D]'
-                  }`}
+                  type="button"
+                  onClick={() => handleEnterLobby(loc)}
+                  disabled={joiningId !== null}
+                  className="w-full text-left px-4 py-3.5 hover:bg-[#FAF6EE] active:bg-[#F2ECE0] transition-colors flex items-center justify-between gap-3 cursor-pointer disabled:opacity-50 group"
                 >
-                  <div>
-                    {/* Top Stamp Row */}
-                    <div className="flex items-center justify-between gap-2 pb-2.5 mb-2.5 sf-perforation">
-                      <span className="inline-flex items-center gap-1.5 font-mono-num text-[11px] font-bold text-[#5A606B]">
-                        <span className="text-[#C84326]">SF-{zoneNum}</span>
-                        <span>·</span>
-                        <CategoryGlyph category={loc.category} />
-                        <span className="truncate max-w-[130px]">{loc.neighborhood}</span>
-                      </span>
-
-                      {isLive ? (
-                        <span className="sf-stamp text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-50 text-[#1B6B4B] border-[#1B6B4B]">
-                          LIVE · {loc.aliveCount}/{loc.playerCount}
-                        </span>
-                      ) : hasLobbyPlayers ? (
-                        <span className="sf-stamp text-[10px] font-bold px-2 py-0.5 rounded-md bg-orange-50 text-[#C84326] border-[#C84326]">
-                          LOBBY · {loc.playerCount}
-                        </span>
-                      ) : (
-                        <span className="sf-stamp text-[10px] font-bold px-2 py-0.5 rounded-md bg-[#F2EDE2] text-[#5A606B] border-[#D9D0BF]">
-                          OPEN
-                        </span>
-                      )}
-                    </div>
-
-                    <h3 className="font-display text-lg font-bold text-[#16181D] leading-snug">
+                  <div className="min-w-0">
+                    <div className="font-display text-base font-bold text-[#16181D] group-hover:text-[#C84326] transition-colors truncate">
                       {loc.name}
-                    </h3>
-                    <p className="text-xs text-[#5A606B] leading-relaxed mt-1 mb-4">
-                      {loc.tagline}
-                    </p>
+                    </div>
+                    <div className="text-xs text-[#5A606B] truncate mt-0.5">
+                      {loc.neighborhood}
+                      {selectedRegion === 'All' && loc.region !== 'San Francisco'
+                        ? ` · ${loc.region}`
+                        : ''}
+                    </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => handleEnterLobby(loc)}
-                    disabled={joiningId !== null}
-                    className={
-                      isLive
-                        ? 'btn-secondary py-2.5 text-sm min-h-[44px]'
-                        : hasLobbyPlayers
-                        ? 'btn-primary py-2.5 text-sm min-h-[44px]'
-                        : 'btn-ink'
-                    }
-                  >
-                    {isJoining
-                      ? 'Entering...'
-                      : isLive
-                      ? 'Join Live Hunt'
-                      : hasLobbyPlayers
-                      ? `Join Lobby (${loc.playerCount} waiting)`
-                      : 'Enter Lobby'}
-                  </button>
-                </article>
+                  <div className="flex items-center gap-2 flex-shrink-0">
+                    {isJoining ? (
+                      <span className="font-mono-num text-xs font-bold text-[#C84326]">
+                        Joining...
+                      </span>
+                    ) : isLive ? (
+                      <span className="sf-stamp text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-50 text-[#1B6B4B] border-[#1B6B4B]">
+                        LIVE · {loc.aliveCount}/{loc.playerCount}
+                      </span>
+                    ) : hasLobbyPlayers ? (
+                      <span className="sf-stamp text-[10px] font-bold px-2 py-0.5 rounded-md bg-orange-50 text-[#C84326] border-[#C84326]">
+                        LOBBY · {loc.playerCount}
+                      </span>
+                    ) : (
+                      <span className="text-xs font-semibold text-[#8B8E94] group-hover:text-[#16181D] transition-colors">
+                        Enter →
+                      </span>
+                    )}
+                  </div>
+                </button>
               );
             })}
           </section>
