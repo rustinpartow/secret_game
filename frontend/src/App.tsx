@@ -1,8 +1,13 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import JoinGame from './components/JoinGame';
+import LocationDirectory from './components/LocationDirectory';
 import Lobby from './components/Lobby';
 import PlayerCard from './components/PlayerCard';
-import { Player, PublicGameState } from './types/game';
+import {
+  CapacityReachedPayload,
+  DirectorySnapshot,
+  Player,
+  PublicGameState
+} from './types/game';
 import { socketService } from './services/SocketService';
 import { generateEvolvedRustinAvatar } from './utils/avatars';
 
@@ -19,6 +24,12 @@ interface Toast {
   type: 'info' | 'error';
 }
 
+const EMPTY_DIRECTORY: DirectorySnapshot = {
+  locations: [],
+  activeGameCount: 0,
+  maxConcurrentGames: 10
+};
+
 function loadSavedSession(): SavedSession | null {
   try {
     const raw = localStorage.getItem(SESSION_STORAGE_KEY);
@@ -32,11 +43,13 @@ function loadSavedSession(): SavedSession | null {
 }
 
 function App() {
+  const [directory, setDirectory] = useState<DirectorySnapshot>(EMPTY_DIRECTORY);
   const [currentPlayer, setCurrentPlayer] = useState<Player | null>(null);
   const [currentTarget, setCurrentTarget] = useState<Player | null>(null);
   const [isConnected, setIsConnected] = useState(false);
   const [isRejoining, setIsRejoining] = useState(() => Boolean(loadSavedSession()));
   const [gameState, setGameState] = useState<PublicGameState | null>(null);
+  const [capacityBanner, setCapacityBanner] = useState<string | null>(null);
   const [toast, setToast] = useState<Toast | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -47,7 +60,7 @@ function App() {
     setToast({ id: Date.now(), message, type });
     toastTimerRef.current = setTimeout(() => {
       setToast(null);
-    }, 4000);
+    }, 4500);
   }, []);
 
   useEffect(() => {
@@ -56,6 +69,7 @@ function App() {
     const unsubConn = socketService.onConnectionChange((connected) => {
       setIsConnected(connected);
       if (connected) {
+        socketService.getLocations();
         const saved = loadSavedSession();
         if (saved) {
           socketService.rejoinGame(saved.playerId, saved.sessionCode);
@@ -63,6 +77,10 @@ function App() {
           setIsRejoining(false);
         }
       }
+    });
+
+    const unsubLocations = socketService.onLocationsUpdate((snapshot: DirectorySnapshot) => {
+      setDirectory(snapshot);
     });
 
     const unsubPlayer = socketService.onPlayerUpdate((player: Player) => {
@@ -80,6 +98,16 @@ function App() {
 
     const unsubGameState = socketService.onGameStateUpdate((state: PublicGameState) => {
       setGameState(state);
+    });
+
+    const unsubCapacity = socketService.onCapacityReached((payload: CapacityReachedPayload) => {
+      localStorage.removeItem(SESSION_STORAGE_KEY);
+      setCurrentPlayer(null);
+      setCurrentTarget(null);
+      setGameState(null);
+      setIsRejoining(false);
+      setCapacityBanner(payload.message);
+      showToast(payload.message, 'error');
     });
 
     const unsubInfo = socketService.onInfo((message: string) => {
@@ -100,9 +128,11 @@ function App() {
 
     return () => {
       unsubConn();
+      unsubLocations();
       unsubPlayer();
       unsubTarget();
       unsubGameState();
+      unsubCapacity();
       unsubInfo();
       unsubError();
       unsubRejoinFailed();
@@ -112,12 +142,13 @@ function App() {
     };
   }, [showToast]);
 
-  const joinGame = async (playerName: string, avatar: string, sessionCode?: string) => {
+  const joinLocation = async (playerName: string, avatar: string, locationId: string) => {
     try {
+      setCapacityBanner(null);
       const player = await socketService.joinGame({
         name: playerName,
         avatar,
-        sessionCode
+        locationId
       });
       setCurrentPlayer(player);
       localStorage.setItem(
@@ -125,7 +156,7 @@ function App() {
         JSON.stringify({ playerId: player.id, sessionCode: player.sessionCode })
       );
     } catch (error: any) {
-      showToast(error?.message || 'Failed to join game. Please try again.', 'error');
+      showToast(error?.message || 'Failed to enter lobby. Please try again.', 'error');
       throw error;
     }
   };
@@ -139,13 +170,8 @@ function App() {
     setIsRejoining(false);
   };
 
-  const startGame = () => {
-    socketService.startGame();
-  };
-
-  const resetGame = () => {
-    socketService.resetGame();
-  };
+  const startGame = () => socketService.startGame();
+  const resetGame = () => socketService.resetGame();
 
   const declareKill = () => {
     if (!currentTarget) {
@@ -167,13 +193,9 @@ function App() {
     }
   };
 
-  const selfEliminate = () => {
-    socketService.confirmDeath();
-  };
-
-  const requestQuestConfirmation = (witnessId: string) => {
+  const selfEliminate = () => socketService.confirmDeath();
+  const requestQuestConfirmation = (witnessId: string) =>
     socketService.requestQuestConfirmation(witnessId);
-  };
 
   const confirmQuestAsWitness = () => {
     if (!currentPlayer?.pendingQuestConfirmation) return;
@@ -186,17 +208,17 @@ function App() {
   };
 
   const toastBanner = toast && (
-    <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-2rem)] max-w-md">
+    <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-2rem)] max-w-md">
       <div
         className={`px-4 py-3 rounded-xl shadow-lg text-sm font-semibold text-white flex items-center justify-between ${
-          toast.type === 'error' ? 'bg-red-600' : 'bg-gray-900/95'
+          toast.type === 'error' ? 'bg-red-600' : 'bg-[#14181F]'
         }`}
       >
         <span>{toast.message}</span>
         <button
           type="button"
           onClick={() => setToast(null)}
-          className="ml-3 text-white/80 hover:text-white"
+          className="ml-3 text-white/75 hover:text-white"
         >
           ✕
         </button>
@@ -204,46 +226,56 @@ function App() {
     </div>
   );
 
-  // Connecting or attempting to rejoin
+  // Connecting or rejoining
   if (!isConnected || isRejoining) {
     return (
       <div className="min-h-screen flex items-center justify-center p-4">
         {toastBanner}
-        <div className="card max-w-md w-full text-center">
-          <h1 className="text-3xl font-bold text-gray-900 mb-4">🎯 Secret Game</h1>
-          <div className="animate-spin w-8 h-8 border-4 border-indigo-600 border-t-transparent rounded-full mx-auto mb-3" />
-          <p className="text-gray-600 font-medium">
-            {!isConnected ? 'Connecting to game server...' : 'Rejoining your session...'}
+        <div className="sf-card max-w-sm w-full p-8 text-center">
+          <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-[#D94A2B] text-white font-extrabold text-xl mb-4">
+            SG
+          </div>
+          <h1 className="text-xl font-extrabold text-[#14181F] mb-2">
+            Secret Game · San Francisco
+          </h1>
+          <div className="animate-spin w-6 h-6 border-2 border-[#D94A2B] border-t-transparent rounded-full mx-auto my-3" />
+          <p className="text-sm text-[#5C6470]">
+            {!isConnected ? 'Connecting to SF game servers...' : 'Rejoining your location...'}
           </p>
         </div>
       </div>
     );
   }
 
-  // Not yet joined
+  // Home: 50 San Francisco Locations Directory
   if (!currentPlayer) {
     return (
-      <div className="min-h-screen flex items-center justify-center p-4">
+      <>
         {toastBanner}
-        <div className="card max-w-md w-full">
-          <JoinGame onJoinGame={joinGame} />
-        </div>
-      </div>
+        <LocationDirectory
+          directory={directory}
+          isConnected={isConnected}
+          capacityBanner={capacityBanner}
+          onDismissCapacityBanner={() => setCapacityBanner(null)}
+          onJoinLocation={joinLocation}
+        />
+      </>
     );
   }
 
-  // Lobby screen (before game starts)
+  // Lobby screen (always-open location lobby)
   if (gameState && !gameState.gameStarted) {
     return (
-      <div className="min-h-screen p-4">
+      <>
         {toastBanner}
         <Lobby
           currentPlayer={currentPlayer}
           gameState={gameState}
+          directory={directory}
           onStartGame={startGame}
           onLeaveGame={leaveGame}
         />
-      </div>
+      </>
     );
   }
 
@@ -258,97 +290,107 @@ function App() {
       : null;
 
     return (
-      <div className="min-h-screen p-4">
+      <div className="min-h-screen pb-12">
         {toastBanner}
-        <div className="max-w-md mx-auto pb-8">
-          <div className="text-center mb-6 text-white">
-            <h1 className="text-3xl font-bold mb-1">🏆 Game Over!</h1>
-            <p className="opacity-90">Session {gameState.sessionCode}</p>
+        <header className="bg-[#F5F2EB]/95 border-b border-[#E4DFD5]">
+          <div className="max-w-lg mx-auto px-4 py-3 flex items-center justify-between">
+            <span className="text-sm font-extrabold text-[#14181F]">
+              {gameState.locationName}
+            </span>
+            <button
+              type="button"
+              onClick={leaveGame}
+              className="text-xs font-bold text-[#5C6470] hover:text-[#14181F]"
+            >
+              Browse SF Locations
+            </button>
           </div>
+        </header>
 
-          <div className="card text-center mb-5">
+        <main className="max-w-lg mx-auto px-4 pt-6 space-y-4">
+          <div className="sf-card p-6 text-center">
+            <div className="text-xs font-extrabold uppercase tracking-wider text-[#D94A2B] mb-2">
+              Game Over · {gameState.locationName}
+            </div>
             {winner && winnerAvatar && (
               <>
                 <div
-                  className="w-24 h-24 mx-auto mb-3 rounded-full overflow-hidden border-4 border-amber-400 bg-amber-50"
+                  className="w-24 h-24 mx-auto mb-3 rounded-2xl overflow-hidden border-2 border-[#D94A2B] bg-[#F5F2EB]"
                   dangerouslySetInnerHTML={{ __html: winnerAvatar.svg }}
                 />
-                <div className="text-xs font-bold uppercase tracking-wider text-amber-600">
-                  Last Survivor
-                </div>
-                <h2 className="text-2xl font-extrabold text-gray-900 mt-1 mb-4">
-                  👑 {winner.name} Wins!
-                </h2>
+                <h1 className="text-2xl font-extrabold text-[#14181F] mb-5">
+                  {winner.name} Wins
+                </h1>
               </>
             )}
 
-            <div className="text-left space-y-2 mb-5">
-              <div className="text-xs font-bold uppercase tracking-wider text-gray-500">
-                Final Leaderboard
+            <div className="text-left space-y-2 mb-6">
+              <div className="text-xs font-extrabold uppercase tracking-wider text-[#5C6470]">
+                Final Standings
               </div>
               {sortedPlayers.map((p, idx) => (
                 <div
                   key={p.id}
-                  className={`flex items-center justify-between p-3 rounded-xl ${
-                    p.id === gameState.winnerId ? 'bg-amber-50 border border-amber-200' : 'bg-gray-50'
+                  className={`flex items-center justify-between p-3 rounded-xl border ${
+                    p.id === gameState.winnerId
+                      ? 'bg-[#FDF6F4] border-[#D94A2B]/40'
+                      : 'bg-[#FAF8F4] border-[#ECE7DD]'
                   }`}
                 >
-                  <div className="font-semibold text-gray-800">
+                  <div className="font-bold text-sm text-[#14181F]">
                     {idx + 1}. {p.name}
-                    {p.id === currentPlayer.id && ' (You)'}
+                    {p.id === currentPlayer.id && (
+                      <span className="ml-1 text-xs text-[#D94A2B]">(You)</span>
+                    )}
                   </div>
-                  <div className="text-xs text-gray-600">
-                    ⚔️ {p.kills} · 🌿 {p.questsCompleted}
+                  <div className="font-mono-num text-xs font-bold text-[#5C6470]">
+                    {p.kills}K · {p.questsCompleted}Q
                   </div>
                 </div>
               ))}
             </div>
 
             {currentPlayer.isHost ? (
-              <button onClick={resetGame} className="btn-secondary">
-                🔄 Play Again (Back to Lobby)
+              <button type="button" onClick={resetGame} className="btn-primary">
+                Play Again at {gameState.locationName}
               </button>
             ) : (
-              <p className="text-sm text-gray-500">
+              <p className="text-xs font-medium text-[#5C6470]">
                 Waiting for the host to start another round...
               </p>
             )}
           </div>
-
-          <div className="text-center">
-            <button
-              type="button"
-              onClick={leaveGame}
-              className="text-sm text-white/80 hover:text-white underline"
-            >
-              Leave Game
-            </button>
-          </div>
-        </div>
+        </main>
       </div>
     );
   }
 
-  // Active Game UI
+  // Active Game Screen
   return (
-    <div className="min-h-screen p-4">
+    <div className="min-h-screen pb-12">
       {toastBanner}
-      <div className="max-w-md mx-auto pb-8">
-        {/* Header */}
-        <div className="text-center mb-5 text-white">
-          <h1 className="text-3xl font-bold mb-1">🎯 Secret Game</h1>
-          <div className="inline-flex items-center gap-3 text-sm opacity-90">
-            <span className="font-mono font-bold bg-white/20 px-2.5 py-0.5 rounded-lg">
-              {gameState?.sessionCode || currentPlayer.sessionCode}
-            </span>
-            <span>
-              <span className={`inline-block w-2 h-2 rounded-full mr-1.5 ${isConnected ? 'bg-emerald-400' : 'bg-red-400'}`} />
-              {gameState ? `${gameState.aliveCount}/${gameState.playerCount} alive` : 'Connected'}
-            </span>
+      <header className="bg-[#F5F2EB]/95 backdrop-blur border-b border-[#E4DFD5] sticky top-0 z-20">
+        <div className="max-w-lg mx-auto px-4 py-3 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-sm font-extrabold text-[#14181F] truncate">
+              {gameState?.locationName || currentPlayer.locationName}
+            </div>
+            <div className="font-mono-num text-[11px] font-bold text-[#1D6F4E]">
+              {gameState ? `${gameState.aliveCount}/${gameState.playerCount} ALIVE` : 'LIVE'}
+            </div>
           </div>
-        </div>
 
-        {/* Main Player Card */}
+          <button
+            type="button"
+            onClick={leaveGame}
+            className="text-xs font-bold text-[#5C6470] hover:text-red-700 px-2.5 py-1.5 rounded-lg hover:bg-red-50 transition-colors"
+          >
+            Leave Game
+          </button>
+        </div>
+      </header>
+
+      <main className="max-w-lg mx-auto px-4 pt-5 space-y-5">
         <PlayerCard
           player={currentPlayer}
           currentTarget={currentTarget}
@@ -362,35 +404,45 @@ function App() {
           onDenyQuestAsWitness={denyQuestAsWitness}
         />
 
-        {/* Players Roster / Scoreboard */}
+        {/* Compact Live Scoreboard */}
         {gameState && (
-          <div className="mt-5 p-4 bg-black/20 backdrop-blur-sm rounded-2xl text-white text-sm">
-            <div className="flex items-center justify-between mb-2.5">
-              <h3 className="font-bold">👥 Players ({gameState.aliveCount} alive)</h3>
-              <button
-                type="button"
-                onClick={leaveGame}
-                className="text-xs text-white/75 hover:text-white underline"
-              >
-                Leave Game
-              </button>
+          <section className="sf-card p-5">
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#5C6470]">
+                Players ({gameState.aliveCount} alive)
+              </h3>
+              <span className="font-mono-num text-[11px] text-[#5C6470]">
+                {directory.activeGameCount}/{directory.maxConcurrentGames} SF GAMES
+              </span>
             </div>
             <div className="space-y-1.5">
               {gameState.players.map(p => (
-                <div key={p.id} className="flex items-center justify-between bg-white/10 rounded-lg px-3 py-1.5">
-                  <span className="font-medium">
-                    {p.isAlive ? '🟢' : '👻'} {p.name}
-                    {p.id === currentPlayer.id ? ' (You)' : ''}
-                  </span>
-                  <span className="text-xs opacity-90">
-                    ⚔️ {p.kills} · 🌿 {p.questsCompleted}
+                <div
+                  key={p.id}
+                  className="flex items-center justify-between px-3 py-2 rounded-xl bg-[#FAF8F4] border border-[#ECE7DD] text-sm"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className={`w-2 h-2 rounded-full flex-shrink-0 ${
+                        p.isAlive ? 'bg-[#1D6F4E]' : 'bg-stone-400'
+                      }`}
+                    />
+                    <span className={`font-semibold truncate ${p.isAlive ? 'text-[#14181F]' : 'text-[#5C6470] line-through'}`}>
+                      {p.name}
+                    </span>
+                    {p.id === currentPlayer.id && (
+                      <span className="text-xs font-bold text-[#D94A2B]">(You)</span>
+                    )}
+                  </div>
+                  <span className="font-mono-num text-xs font-bold text-[#5C6470]">
+                    {p.kills}K · {p.questsCompleted}Q
                   </span>
                 </div>
               ))}
             </div>
-          </div>
+          </section>
         )}
-      </div>
+      </main>
     </div>
   );
 }

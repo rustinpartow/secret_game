@@ -76,8 +76,13 @@ function syncPlayer(gameService: GameService, playerId: string): void {
   }
 }
 
+function broadcastDirectory(): void {
+  io.emit('locationsUpdate', sessionManager.getDirectorySnapshot());
+}
+
 function broadcastSessionState(gameService: GameService): void {
   io.to(gameService.sessionCode).emit('gameStateUpdate', gameService.getPublicGameState());
+  broadcastDirectory();
 }
 
 function removePlayerFromSession(playerId: string, sessionCode: string): void {
@@ -98,8 +103,15 @@ function removePlayerFromSession(playerId: string, sessionCode: string): void {
 io.on('connection', (socket: Socket) => {
   console.log(`Socket connected: ${socket.id}`);
 
-  // Join Game (new player)
-  socket.on('joinGame', (playerData: { name: string; avatar: string; sessionCode?: string }) => {
+  // Send live SF locations directory on connect
+  socket.emit('locationsUpdate', sessionManager.getDirectorySnapshot());
+
+  socket.on('getLocations', () => {
+    socket.emit('locationsUpdate', sessionManager.getDirectorySnapshot());
+  });
+
+  // Join Game (by SF locationId or custom sessionCode)
+  socket.on('joinGame', (playerData: { name: string; avatar: string; locationId?: string; sessionCode?: string }) => {
     try {
       if (!playerData?.name?.trim()) {
         socket.emit('error', 'Please enter a name to join');
@@ -114,7 +126,8 @@ io.on('connection', (socket: Socket) => {
         removePlayerFromSession(existing.playerId, existing.sessionCode);
       }
 
-      const gameService = sessionManager.getOrCreateSession(playerData.sessionCode);
+      const targetCode = playerData.locationId || playerData.sessionCode;
+      const gameService = sessionManager.getOrCreateSession(targetCode);
       const { player, affectedPlayerIds } = gameService.addPlayer(playerData.name, playerData.avatar || '');
 
       playerSockets.set(player.id, { socketId: socket.id, sessionCode: gameService.sessionCode });
@@ -428,6 +441,35 @@ io.on('connection', (socket: Socket) => {
         return;
       }
 
+      // Enforce max concurrent active games cap (default 10): kick lobby players off if full
+      if (!sessionManager.canStartAnotherGame(playerInfo.sessionCode)) {
+        const activeCount = sessionManager.getActiveGameCount();
+        const maxGames = sessionManager.maxConcurrentGames;
+        const message = `All ${maxGames} live San Francisco games are currently running (${activeCount}/${maxGames}). You've been returned to the location directory — join a live game or wait for a slot to open!`;
+
+        const evictedPlayerIds = gameService.clearAllPlayers();
+        for (const pid of evictedPlayerIds) {
+          clearDisconnectTimer(pid);
+          const pSocketInfo = playerSockets.get(pid);
+          playerSockets.delete(pid);
+          if (pSocketInfo) {
+            socketPlayers.delete(pSocketInfo.socketId);
+            const targetSocket = io.sockets.sockets.get(pSocketInfo.socketId);
+            if (targetSocket) {
+              targetSocket.leave(playerInfo.sessionCode);
+              targetSocket.emit('capacityReached', {
+                message,
+                activeGameCount: activeCount,
+                maxConcurrentGames: maxGames
+              });
+            }
+          }
+        }
+        broadcastDirectory();
+        console.log(`Capacity cap (${activeCount}/${maxGames}) reached — kicked ${evictedPlayerIds.length} player(s) from ${playerInfo.sessionCode}`);
+        return;
+      }
+
       gameService.startGame();
       broadcastSessionState(gameService);
 
@@ -538,9 +580,16 @@ app.get('/api/status', (_req, res) => {
   const sessions = sessionManager.getAllSessions();
   res.json({
     status: 'running',
+    activeGameCount: sessionManager.getActiveGameCount(),
+    maxConcurrentGames: sessionManager.maxConcurrentGames,
+    totalLocations: sessionManager.getDirectorySnapshot().locations.length,
     activeSessions: sessions,
     timestamp: new Date().toISOString()
   });
+});
+
+app.get('/api/locations', (_req, res) => {
+  res.json(sessionManager.getDirectorySnapshot());
 });
 
 app.get('/api/sessions', (_req, res) => {

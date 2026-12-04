@@ -1,3 +1,10 @@
+export type LocationCategory =
+  | 'Parks & Meadows'
+  | 'Waterfront & Beaches'
+  | 'Plazas & Markets'
+  | 'Hilltops & Views'
+  | 'Neighborhoods';
+
 export interface PendingKillConfirmation {
   killerId: string;
   killerName: string;
@@ -24,6 +31,8 @@ export interface Player {
   isHost?: boolean;
   connected?: boolean;
   sessionCode: string;
+  locationId: string;
+  locationName: string;
   pendingKillConfirmation?: PendingKillConfirmation;
   pendingQuestConfirmation?: PendingQuestConfirmation;
 }
@@ -42,6 +51,10 @@ export interface PublicPlayer {
 export interface PublicGameState {
   gameId: string;
   sessionCode: string;
+  locationId: string;
+  locationName: string;
+  locationNeighborhood: string;
+  locationCategory: LocationCategory;
   gameStarted: boolean;
   gameOver: boolean;
   winnerId?: string;
@@ -52,10 +65,26 @@ export interface PublicGameState {
   players: PublicPlayer[];
 }
 
-export interface ActiveSession {
-  code: string;
+export interface LocationLobbySummary {
+  id: string;
+  name: string;
+  neighborhood: string;
+  category: LocationCategory;
+  tagline: string;
   playerCount: number;
-  aliveCount?: number;
+  aliveCount: number;
   gameStarted: boolean;
-  gameOver?: boolean;
+  gameOver: boolean;
+}
+
+export interface DirectorySnapshot {
+  locations: LocationLobbySummary[];
+  activeGameCount: number;
+  maxConcurrentGames: number;
+}
+
+export interface CapacityReachedPayload {
+  message: string;
+  activeGameCount: number;
+  maxConcurrentGames: number;
 }

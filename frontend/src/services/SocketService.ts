@@ -1,5 +1,10 @@
 import { io, Socket } from 'socket.io-client';
-import { ActiveSession, Player, PublicGameState } from '../types/game';
+import {
+  CapacityReachedPayload,
+  DirectorySnapshot,
+  Player,
+  PublicGameState
+} from '../types/game';
 
 function resolveBackendUrl(): string {
   if (process.env.REACT_APP_BACKEND_URL) {
@@ -7,11 +12,9 @@ function resolveBackendUrl(): string {
   }
   if (typeof window !== 'undefined') {
     const { hostname, port, origin } = window.location;
-    // In local CRA dev server (localhost:3000), connect to backend on port 3001
     if ((hostname === 'localhost' || hostname === '127.0.0.1') && port === '3000') {
       return `http://${hostname}:3001`;
     }
-    // Otherwise (production single-origin deploy), connect to the same origin
     return origin;
   }
   return 'http://localhost:3001';
@@ -75,8 +78,31 @@ class SocketService {
     };
   }
 
+  // Directory
+  getLocations(): void {
+    if (!this.socket) return;
+    this.socket.emit('getLocations');
+  }
+
+  onLocationsUpdate(callback: (snapshot: DirectorySnapshot) => void): () => void {
+    const socket = this.connect();
+    socket.on('locationsUpdate', callback);
+    return () => socket.off('locationsUpdate', callback);
+  }
+
+  onCapacityReached(callback: (payload: CapacityReachedPayload) => void): () => void {
+    const socket = this.connect();
+    socket.on('capacityReached', callback);
+    return () => socket.off('capacityReached', callback);
+  }
+
   // Player Management
-  joinGame(playerData: { name: string; avatar: string; sessionCode?: string }): Promise<Player> {
+  joinGame(playerData: {
+    name: string;
+    avatar: string;
+    locationId?: string;
+    sessionCode?: string;
+  }): Promise<Player> {
     return new Promise((resolve, reject) => {
       const socket = this.connect();
       if (!socket.connected) {
@@ -168,12 +194,7 @@ class SocketService {
     this.socket.emit('resetGame');
   }
 
-  getActiveSessions(): void {
-    if (!this.socket) return;
-    this.socket.emit('getActiveSessions');
-  }
-
-  // Event Listeners (each returns an unsubscribe function!)
+  // Event Listeners (each returns an unsubscribe function)
   onPlayerUpdate(callback: (player: Player) => void): () => void {
     const socket = this.connect();
     const handler = (player: Player) => {
@@ -194,12 +215,6 @@ class SocketService {
     const socket = this.connect();
     socket.on('gameStateUpdate', callback);
     return () => socket.off('gameStateUpdate', callback);
-  }
-
-  onActiveSessions(callback: (sessions: ActiveSession[]) => void): () => void {
-    const socket = this.connect();
-    socket.on('activeSessions', callback);
-    return () => socket.off('activeSessions', callback);
   }
 
   onInfo(callback: (message: string) => void): () => void {

@@ -1,3 +1,5 @@
+import { LocationCategory } from '../data/sfLocations';
+
 export interface PendingKillConfirmation {
   killerId: string;
   killerName: string;
@@ -23,7 +25,9 @@ export interface Player {
   isAlive: boolean;
   isHost?: boolean; // Track if this player is the game host
   connected?: boolean; // Track socket connection status
-  sessionCode: string; // Session this player belongs to
+  sessionCode: string; // Location ID or session code this player belongs to
+  locationId: string;
+  locationName: string;
   pendingKillConfirmation?: PendingKillConfirmation;
   pendingQuestConfirmation?: PendingQuestConfirmation;
   lastSeen: number; // timestamp
@@ -39,7 +43,11 @@ export interface GameState {
   gameId: string;
   createdAt: number;
   hostId?: string; // Track the host player ID
-  sessionCode: string; // Short code for joining this specific game session
+  sessionCode: string; // Location ID or custom session code
+  locationId: string;
+  locationName: string;
+  locationNeighborhood: string;
+  locationCategory: LocationCategory;
 }
 
 export interface PublicPlayer {
@@ -56,6 +64,10 @@ export interface PublicPlayer {
 export interface PublicGameState {
   gameId: string;
   sessionCode: string;
+  locationId: string;
+  locationName: string;
+  locationNeighborhood: string;
+  locationCategory: LocationCategory;
   gameStarted: boolean;
   gameOver: boolean;
   winnerId?: string;
@@ -64,6 +76,24 @@ export interface PublicGameState {
   aliveCount: number;
   hostId?: string;
   players: PublicPlayer[];
+}
+
+export interface LocationLobbySummary {
+  id: string;
+  name: string;
+  neighborhood: string;
+  category: LocationCategory;
+  tagline: string;
+  playerCount: number;
+  aliveCount: number;
+  gameStarted: boolean;
+  gameOver: boolean;
+}
+
+export interface DirectorySnapshot {
+  locations: LocationLobbySummary[];
+  activeGameCount: number;
+  maxConcurrentGames: number;
 }
 
 export interface KillConfirmation {

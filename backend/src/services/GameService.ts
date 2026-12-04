@@ -1,5 +1,6 @@
 import { v4 as uuidv4 } from 'uuid';
 import { Player, GameState, KillConfirmation, PublicGameState } from '../types/game';
+import { SFLocation, SF_LOCATION_MAP, DEFAULT_LOCATION_ID } from '../data/sfLocations';
 
 const ENVIRONMENTAL_QUESTS = [
   // Social Connection Quests
@@ -265,9 +266,16 @@ export class GameService {
   private gameState: GameState;
   private killConfirmations: Map<string, KillConfirmation> = new Map();
   public sessionCode: string;
+  public location: SFLocation;
 
-  constructor(sessionCode?: string) {
-    this.sessionCode = (sessionCode || generateSessionCode()).toUpperCase();
+  constructor(sessionCode?: string, location?: SFLocation) {
+    const resolvedLocation =
+      location ||
+      (sessionCode ? SF_LOCATION_MAP.get(sessionCode.toLowerCase()) : undefined) ||
+      SF_LOCATION_MAP.get(DEFAULT_LOCATION_ID)!;
+
+    this.location = resolvedLocation;
+    this.sessionCode = sessionCode || resolvedLocation.id;
     this.gameState = {
       players: {},
       targetChain: [],
@@ -275,10 +283,14 @@ export class GameService {
       gameStarted: false,
       gameOver: false,
       winnerId: undefined,
-      gameId: `rustin-game-${this.sessionCode}`,
+      gameId: `sf-secret-${this.sessionCode}`,
       createdAt: Date.now(),
       hostId: undefined,
-      sessionCode: this.sessionCode
+      sessionCode: this.sessionCode,
+      locationId: resolvedLocation.id,
+      locationName: resolvedLocation.name,
+      locationNeighborhood: resolvedLocation.neighborhood,
+      locationCategory: resolvedLocation.category
     };
   }
 
@@ -302,6 +314,8 @@ export class GameService {
       isAlive: true,
       connected: true,
       sessionCode: this.sessionCode,
+      locationId: this.location.id,
+      locationName: this.location.name,
       currentQuest: undefined,
       currentKillMission: undefined,
       lastSeen: Date.now(),
@@ -736,9 +750,16 @@ export class GameService {
 
   private getRandomQuest(exclude?: string): string {
     const pool = exclude && ENVIRONMENTAL_QUESTS.length > 1
-      ? ENVIRONMENTAL_QUESTS.filter(q => q !== exclude)
+      ? ENVIRONMENTAL_QUESTS.filter(q => this.formatQuestForLocation(q) !== exclude)
       : ENVIRONMENTAL_QUESTS;
-    return pool[Math.floor(Math.random() * pool.length)];
+    const raw = pool[Math.floor(Math.random() * pool.length)];
+    return this.formatQuestForLocation(raw);
+  }
+
+  private formatQuestForLocation(quest: string): string {
+    return quest
+      .replace(/Golden Gate Park/g, this.location.name)
+      .replace(/\bthe meadow\b/gi, this.location.name);
   }
 
   private getRandomKillMission(): string {
@@ -756,6 +777,10 @@ export class GameService {
     return {
       gameId: this.gameState.gameId,
       sessionCode: this.gameState.sessionCode,
+      locationId: this.gameState.locationId,
+      locationName: this.gameState.locationName,
+      locationNeighborhood: this.gameState.locationNeighborhood,
+      locationCategory: this.gameState.locationCategory,
       gameStarted: this.gameState.gameStarted,
       gameOver: this.gameState.gameOver,
       winnerId: this.gameState.winnerId,
@@ -774,6 +799,14 @@ export class GameService {
         questsCompleted: p.questsCompleted
       }))
     };
+  }
+
+  // Evict all players from this lobby (used when 10-concurrent-game capacity is exceeded)
+  clearAllPlayers(): string[] {
+    const evictedIds = Object.keys(this.gameState.players);
+    this.gameState.players = {};
+    this.resetToLobby();
+    return evictedIds;
   }
 
   startGame(): void {
