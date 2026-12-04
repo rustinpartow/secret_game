@@ -31,6 +31,7 @@ const PlayerCard: React.FC<PlayerCardProps> = ({
   const evolution = getAvatarEvolution(player.kills, player.questsCompleted);
   const totalAchievements = player.kills + player.questsCompleted;
 
+  const [isRedacted, setIsRedacted] = useState(false);
   const [showWitnessSelection, setShowWitnessSelection] = useState(false);
   const [confirmingSelfOut, setConfirmingSelfOut] = useState(false);
 
@@ -49,14 +50,15 @@ const PlayerCard: React.FC<PlayerCardProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Pending Kill Confirmation Alert (highest visual priority) */}
+      {/* Urgent Dispatch: Elimination Claim */}
       {player.pendingKillConfirmation && (
-        <div className="bg-red-50 border-2 border-red-600 rounded-2xl p-5 shadow-md">
-          <div className="text-xs font-extrabold uppercase tracking-wider text-red-700 text-center mb-1">
-            Elimination Claim
+        <div className="bg-red-50 border-2 border-red-600 rounded-2xl p-5 shadow-[4px_4px_0_#DC2626]">
+          <div className="font-mono-num text-[11px] font-bold uppercase tracking-widest text-red-700 text-center mb-1">
+            Urgent Dispatch // Elimination Claim
           </div>
           <p className="text-red-950 text-center text-base mb-4">
-            <strong className="text-lg">{player.pendingKillConfirmation.killerName}</strong> claims to have eliminated you.
+            <strong className="font-display text-xl">{player.pendingKillConfirmation.killerName}</strong>{' '}
+            claims to have eliminated you.
           </p>
           <div className="space-y-2.5">
             <button type="button" onClick={onConfirmDeath} className="btn-danger">
@@ -65,7 +67,7 @@ const PlayerCard: React.FC<PlayerCardProps> = ({
             <button
               type="button"
               onClick={onDenyKill}
-              className="w-full py-2.5 px-4 rounded-xl bg-white border border-red-300 text-red-700 font-bold text-sm hover:bg-red-100 transition-colors"
+              className="w-full py-2.5 px-4 rounded-xl bg-white border-[1.5px] border-red-400 text-red-700 font-bold text-sm hover:bg-red-100 transition-colors"
             >
               Deny — I&apos;m Still Alive
             </button>
@@ -75,71 +77,246 @@ const PlayerCard: React.FC<PlayerCardProps> = ({
 
       {/* Pending Quest Witness Request */}
       {player.pendingQuestConfirmation && (
-        <div className="bg-amber-50 border-2 border-amber-400 rounded-2xl p-5 shadow-sm">
-          <div className="text-xs font-extrabold uppercase tracking-wider text-amber-800 mb-1">
-            Quest Witness Request
+        <div className="bg-amber-50 border-2 border-amber-500 rounded-2xl p-5 shadow-[4px_4px_0_#D97706]">
+          <div className="font-mono-num text-[11px] font-bold uppercase tracking-widest text-amber-800 mb-1">
+            Field Verification // Quest Witness
           </div>
           <p className="text-sm text-amber-950 mb-2">
-            <strong>{player.pendingQuestConfirmation.questCompleterName}</strong> asks you to verify they completed:
+            <strong>{player.pendingQuestConfirmation.questCompleterName}</strong> asks you to verify:
           </p>
-          <p className="text-sm text-amber-900 bg-white rounded-xl p-3 mb-3 italic border border-amber-200">
+          <p className="text-sm text-amber-950 bg-white rounded-xl p-3 mb-3 italic border border-amber-300">
             &ldquo;{player.pendingQuestConfirmation.questDescription}&rdquo;
           </p>
           <div className="flex gap-2">
             <button
               type="button"
               onClick={onConfirmQuestAsWitness}
-              className="flex-1 py-2.5 px-3 bg-[#1D6F4E] text-white font-bold text-sm rounded-xl hover:brightness-95 transition-all"
+              className="flex-1 py-2.5 px-3 bg-[#1B6B4B] text-white font-bold text-sm rounded-xl hover:brightness-95 transition-all"
             >
-              Confirm
+              Verify ✓
             </button>
             <button
               type="button"
               onClick={onDenyQuestAsWitness}
-              className="flex-1 py-2.5 px-3 bg-white border border-red-300 text-red-700 font-bold text-sm rounded-xl hover:bg-red-50 transition-colors"
+              className="flex-1 py-2.5 px-3 bg-white border-[1.5px] border-red-400 text-red-700 font-bold text-sm rounded-xl hover:bg-red-50 transition-colors"
             >
-              Deny
+              Deny ✕
             </button>
           </div>
         </div>
       )}
 
-      {/* Player Identity & Status Card */}
-      <section className="sf-card p-5">
-        <div className="flex items-center gap-4 mb-4">
+      {/* Alive View: Classified Target Dossier with 1-Tap Redaction Shield */}
+      {player.isAlive && currentTarget && (
+        <section className="sf-dossier-card overflow-hidden">
+          <div className="px-4 py-2.5 bg-[#16181D] text-[#F2EDE2] flex items-center justify-between gap-2">
+            <span className="font-mono-num text-[11px] font-bold uppercase tracking-widest text-[#F0A08E]">
+              {isRedacted ? 'Dossier Sealed' : 'Classified Target'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setIsRedacted(r => !r)}
+              className="font-mono-num text-[11px] font-bold px-2.5 py-1 rounded-md bg-white/10 hover:bg-white/20 text-white transition-colors"
+              title="Quickly hide your target if someone looks at your phone"
+            >
+              {isRedacted ? 'Unseal Dossier' : 'Hide Screen'}
+            </button>
+          </div>
+
+          <div className="p-5">
+            {isRedacted ? (
+              <button
+                type="button"
+                onClick={() => setIsRedacted(false)}
+                className="w-full text-left p-5 rounded-xl bg-[#FAF7F0] border-2 border-dashed border-[#16181D] hover:bg-[#F2EDE2] transition-colors space-y-3"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="sf-stamp text-[10px] font-bold px-2 py-0.5 rounded bg-[#16181D] text-[#F2EDE2] border-[#16181D]">
+                    REDACTED
+                  </span>
+                  <span className="font-mono-num text-[11px] font-bold text-[#C84326]">
+                    TAP TO UNSEAL
+                  </span>
+                </div>
+                <div className="sf-redacted-bar h-6 w-2/3 rounded" />
+                <div className="sf-redacted-bar h-4 w-full rounded" />
+                <div className="sf-redacted-bar h-4 w-4/5 rounded" />
+                <p className="text-xs text-[#5A606B] pt-1">
+                  Discreet shield active — safe if your target glances at your phone.
+                </p>
+              </button>
+            ) : (
+              <>
+                <div className="flex items-center gap-3.5 mb-4">
+                  {targetAvatar && (
+                    <div
+                      className="w-14 h-14 rounded-2xl overflow-hidden border-2 border-[#16181D] bg-[#F2EDE2] flex-shrink-0"
+                      dangerouslySetInnerHTML={{ __html: targetAvatar.svg }}
+                    />
+                  )}
+                  <div className="min-w-0">
+                    <div className="font-display text-2xl font-bold text-[#16181D] truncate leading-tight">
+                      {currentTarget.name}
+                    </div>
+                    <div className="text-xs text-[#5A606B] mt-0.5">
+                      Tap &ldquo;Hide Screen&rdquo; above if they walk up to you.
+                    </div>
+                  </div>
+                </div>
+
+                {player.currentKillMission && (
+                  <div className="bg-[#FAF7F0] rounded-xl p-4 border-[1.5px] border-[#D9D0BF] mb-4">
+                    <div className="font-mono-num text-[10px] font-bold uppercase tracking-widest text-[#C84326] mb-1">
+                      Elimination Objective
+                    </div>
+                    <p className="text-[#16181D] font-semibold text-base leading-relaxed">
+                      {player.currentKillMission}
+                    </p>
+                  </div>
+                )}
+
+                <button type="button" onClick={onDeclareKill} className="btn-primary">
+                  Declare Elimination on {currentTarget.name}
+                </button>
+
+                {/* Subtle Self-Elimination Option */}
+                <div className="mt-3 text-center">
+                  {!confirmingSelfOut ? (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmingSelfOut(true)}
+                      className="text-xs text-[#5A606B] hover:text-[#16181D] underline"
+                    >
+                      Need to bow out? Self-eliminate
+                    </button>
+                  ) : (
+                    <div className="mt-2 p-3 bg-[#FAF7F0] rounded-xl border border-[#D9D0BF] text-xs">
+                      <p className="text-[#16181D] font-bold mb-2">
+                        Switch yourself to {player.locationName} Quest Mode?
+                      </p>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmingSelfOut(false);
+                            onSelfEliminate();
+                          }}
+                          className="flex-1 py-2 bg-red-600 text-white rounded-lg font-bold"
+                        >
+                          Yes, Eliminate Me
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmingSelfOut(false)}
+                          className="flex-1 py-2 bg-white border border-[#D9D0BF] text-[#16181D] rounded-lg font-bold"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* Dead View: Location Quest Dossier */}
+      {!player.isAlive && player.currentQuest && (
+        <section className="sf-dossier-card overflow-hidden border-[#1B6B4B] shadow-[4px_4px_0_#1B6B4B]">
+          <div className="px-4 py-2.5 bg-[#1B6B4B] text-white flex items-center justify-between">
+            <span className="font-mono-num text-[11px] font-bold uppercase tracking-widest">
+              Field Quest · {player.locationName}
+            </span>
+            <span className="font-mono-num text-[11px] font-bold">+50 PTS</span>
+          </div>
+          <div className="p-5">
+            <p className="text-[#16181D] font-semibold leading-relaxed bg-[#FAF7F0] rounded-xl p-4 border border-[#D9D0BF] mb-4">
+              {player.currentQuest}
+            </p>
+
+            {!showWitnessSelection ? (
+              <button
+                type="button"
+                onClick={() => setShowWitnessSelection(true)}
+                className="btn-secondary"
+                disabled={potentialWitnesses.length === 0}
+              >
+                I Completed This Quest
+              </button>
+            ) : (
+              <div className="space-y-2">
+                <p className="font-mono-num text-[11px] font-bold uppercase tracking-wider text-[#16181D]">
+                  Select a witness to verify:
+                </p>
+                <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                  {potentialWitnesses.map((witness) => (
+                    <button
+                      key={witness.id}
+                      type="button"
+                      onClick={() => {
+                        onRequestQuestConfirmation(witness.id);
+                        setShowWitnessSelection(false);
+                      }}
+                      className="w-full p-3 text-left bg-[#FAF7F0] border border-[#D9D0BF] rounded-xl hover:bg-emerald-50 hover:border-[#1B6B4B] transition-colors flex items-center justify-between"
+                    >
+                      <span className="font-bold text-sm text-[#16181D]">{witness.name}</span>
+                      <span className="font-mono-num text-[11px] font-bold text-[#5A606B]">
+                        {witness.isAlive ? 'ALIVE' : 'QUESTING'}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowWitnessSelection(false)}
+                  className="btn-outline"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* Agent Credentials Card */}
+      <section className="sf-card p-4">
+        <div className="flex items-center gap-3.5 mb-3">
           <div
-            className="w-16 h-16 rounded-2xl overflow-hidden border-2 border-[#E4DFD5] flex-shrink-0 bg-[#F5F2EB]"
+            className="w-14 h-14 rounded-xl overflow-hidden border-[1.5px] border-[#16181D] flex-shrink-0 bg-[#F2EDE2]"
             dangerouslySetInnerHTML={{ __html: evolvedAvatar.svg }}
           />
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-2">
-              <h2 className="text-xl font-extrabold text-[#14181F] truncate">{player.name}</h2>
+              <h2 className="text-lg font-extrabold text-[#16181D] truncate">{player.name}</h2>
               {player.isHost && (
-                <span className="text-[11px] font-bold uppercase tracking-wide text-amber-800 bg-amber-100 px-2 py-0.5 rounded-md">
-                  Host
+                <span className="sf-stamp text-[10px] font-bold text-amber-800 bg-amber-100 border-amber-400 px-1.5 py-0.5 rounded">
+                  LEAD
                 </span>
               )}
             </div>
-            <div className="text-xs font-semibold text-[#5C6470] mt-0.5">
+            <div className="text-xs font-semibold text-[#5A606B]">
               {evolution.title} · Lv.{evolution.level}
             </div>
-            <div className="font-mono-num flex flex-wrap gap-3 text-xs text-[#14181F] font-bold mt-1.5">
-              <span className="text-[#D94A2B]">{player.score} PTS</span>
-              <span>{player.kills} {player.kills === 1 ? 'KILL' : 'KILLS'}</span>
-              <span>{player.questsCompleted} {player.questsCompleted === 1 ? 'QUEST' : 'QUESTS'}</span>
+            <div className="font-mono-num flex flex-wrap gap-3 text-xs text-[#16181D] font-bold mt-1">
+              <span className="text-[#C84326]">{player.score} PTS</span>
+              <span>{player.kills}K</span>
+              <span>{player.questsCompleted}Q</span>
             </div>
           </div>
         </div>
 
         {evolution.level < 5 && (
-          <div className="mb-4">
-            <div className="flex justify-between text-[11px] font-semibold text-[#5C6470] mb-1">
-              <span>Next evolution</span>
-              <span className="font-mono-num">{totalAchievements}/{nextLevelThreshold}</span>
+          <div className="mb-3">
+            <div className="flex justify-between font-mono-num text-[10px] font-bold text-[#5A606B] mb-1">
+              <span>EVOLUTION PROGRESS</span>
+              <span>{totalAchievements}/{nextLevelThreshold}</span>
             </div>
-            <div className="w-full bg-[#ECE7DD] rounded-full h-1.5">
+            <div className="w-full bg-[#E8E1D2] rounded-full h-1.5">
               <div
-                className="bg-[#D94A2B] h-1.5 rounded-full transition-all duration-500"
+                className="bg-[#C84326] h-1.5 rounded-full transition-all duration-500"
                 style={{ width: `${Math.min(100, (totalAchievements / nextLevelThreshold) * 100)}%` }}
               />
             </div>
@@ -147,154 +324,22 @@ const PlayerCard: React.FC<PlayerCardProps> = ({
         )}
 
         <div
-          className={`px-3.5 py-2.5 rounded-xl flex items-center justify-between text-xs font-bold ${
+          className={`px-3 py-2 rounded-xl flex items-center justify-between font-mono-num text-[11px] font-bold border ${
             player.isAlive
-              ? 'bg-emerald-50 text-[#1D6F4E] border border-emerald-200'
-              : 'bg-stone-100 text-[#5C6470] border border-[#E4DFD5]'
+              ? 'bg-emerald-50 text-[#1B6B4B] border-emerald-300'
+              : 'bg-stone-100 text-[#5A606B] border-[#D9D0BF]'
           }`}
         >
           <span>
             {player.isAlive
-              ? 'ALIVE · HUNTING'
+              ? 'STATUS: ACTIVE'
               : player.eliminatedReason === 'offline'
-              ? 'ELIMINATED (OFFLINE >2 MIN) · QUEST MODE'
-              : 'ELIMINATED · QUEST MODE'}
+              ? 'ELIMINATED (OFFLINE >2M)'
+              : 'STATUS: ELIMINATED'}
           </span>
           <span className="truncate ml-2">{player.locationName}</span>
         </div>
       </section>
-
-      {/* Alive View: Secret Target & Kill Mission */}
-      {player.isAlive && currentTarget && (
-        <section className="sf-card p-5 border-2 border-[#14181F]">
-          <div className="text-xs font-extrabold uppercase tracking-wider text-[#D94A2B] mb-3">
-            Your Secret Target
-          </div>
-          <div className="flex items-center gap-3.5 mb-4">
-            {targetAvatar && (
-              <div
-                className="w-14 h-14 rounded-2xl overflow-hidden border border-[#E4DFD5] bg-[#F5F2EB] flex-shrink-0"
-                dangerouslySetInnerHTML={{ __html: targetAvatar.svg }}
-              />
-            )}
-            <div className="min-w-0">
-              <div className="text-xl font-extrabold text-[#14181F] truncate">
-                {currentTarget.name}
-              </div>
-              <div className="text-xs text-[#5C6470]">
-                Keep it discreet — don&apos;t tip them off.
-              </div>
-            </div>
-          </div>
-
-          {player.currentKillMission && (
-            <div className="bg-[#FAF8F4] rounded-xl p-4 border border-[#E4DFD5] mb-4">
-              <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#5C6470] mb-1">
-                Secret Mission
-              </div>
-              <p className="text-[#14181F] font-semibold text-base leading-relaxed">
-                {player.currentKillMission}
-              </p>
-            </div>
-          )}
-
-          <button type="button" onClick={onDeclareKill} className="btn-primary">
-            I Eliminated {currentTarget.name}
-          </button>
-
-          {/* Subtle Self-Elimination Option */}
-          <div className="mt-3 text-center">
-            {!confirmingSelfOut ? (
-              <button
-                type="button"
-                onClick={() => setConfirmingSelfOut(true)}
-                className="text-xs text-[#5C6470] hover:text-[#14181F] underline"
-              >
-                Need to bow out? Self-eliminate
-              </button>
-            ) : (
-              <div className="mt-2 p-3 bg-[#FAF8F4] rounded-xl border border-[#E4DFD5] text-xs">
-                <p className="text-[#14181F] font-semibold mb-2">
-                  Switch yourself to {player.locationName} Quest Mode?
-                </p>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setConfirmingSelfOut(false);
-                      onSelfEliminate();
-                    }}
-                    className="flex-1 py-2 bg-red-600 text-white rounded-lg font-bold"
-                  >
-                    Yes, Eliminate Me
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmingSelfOut(false)}
-                    className="flex-1 py-2 bg-white border border-[#E4DFD5] text-[#14181F] rounded-lg font-bold"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        </section>
-      )}
-
-      {/* Dead View: Location Quest */}
-      {!player.isAlive && player.currentQuest && (
-        <section className="sf-card p-5 border-2 border-[#1D6F4E]">
-          <div className="text-xs font-extrabold uppercase tracking-wider text-[#1D6F4E] mb-2">
-            {player.locationName} Quest
-          </div>
-          <p className="text-[#14181F] font-semibold leading-relaxed bg-[#FAF8F4] rounded-xl p-4 border border-[#E4DFD5] mb-4">
-            {player.currentQuest}
-          </p>
-
-          {!showWitnessSelection ? (
-            <button
-              type="button"
-              onClick={() => setShowWitnessSelection(true)}
-              className="btn-secondary"
-              disabled={potentialWitnesses.length === 0}
-            >
-              I Completed This Quest
-            </button>
-          ) : (
-            <div className="space-y-2">
-              <p className="text-xs font-bold text-[#14181F]">
-                Select a player who witnessed your quest:
-              </p>
-              <div className="space-y-1.5 max-h-48 overflow-y-auto">
-                {potentialWitnesses.map((witness) => (
-                  <button
-                    key={witness.id}
-                    type="button"
-                    onClick={() => {
-                      onRequestQuestConfirmation(witness.id);
-                      setShowWitnessSelection(false);
-                    }}
-                    className="w-full p-3 text-left bg-[#FAF8F4] border border-[#E4DFD5] rounded-xl hover:bg-emerald-50 hover:border-[#1D6F4E] transition-colors flex items-center justify-between"
-                  >
-                    <span className="font-bold text-sm text-[#14181F]">{witness.name}</span>
-                    <span className="text-xs font-semibold text-[#5C6470]">
-                      {witness.isAlive ? 'Alive' : 'Questing'}
-                    </span>
-                  </button>
-                ))}
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowWitnessSelection(false)}
-                className="btn-outline"
-              >
-                Cancel
-              </button>
-            </div>
-          )}
-        </section>
-      )}
     </div>
   );
 };
